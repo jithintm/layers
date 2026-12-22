@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1fbf83"/><stop offset="1" stop-color="#07563f"/>
+    </linearGradient>
+    <clipPath id="page"><rect x="292" y="262" width="440" height="520" rx="44"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <g transform="translate(34 0)">
+  <g transform="rotate(-14 512 780)"><rect x="292" y="262" width="440" height="520" rx="44" fill="#fff" opacity="0.34"/></g>
+  <g transform="rotate(-7 512 780)"><rect x="292" y="262" width="440" height="520" rx="44" fill="#fff" opacity="0.62"/></g>
+  <g transform="translate(10 14)"><rect x="292" y="262" width="440" height="520" rx="44" fill="#032a1f" opacity="0.22"/></g>
+  <rect x="292" y="262" width="440" height="520" rx="44" fill="#fff"/>
+  <g clip-path="url(#page)">
+    <rect x="292" y="262" width="440" height="112" fill="#dff3ea"/>
+    <g stroke="#b9d9cc" stroke-width="12">
+      <path d="M292 374H732M292 510H732M292 646H732M439 262V782M585 262V782"/>
+    </g>
+    <rect x="439" y="510" width="146" height="136" fill="#ffc53d"/>
+    <rect x="439" y="510" width="146" height="136" fill="none" stroke="#e8980c" stroke-width="16"/>
+    <circle cx="585" cy="646" r="20" fill="#e8980c"/>
+  </g>
+  </g>
+</svg>
