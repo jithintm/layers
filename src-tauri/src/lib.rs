@@ -102,7 +102,7 @@ pub fn run() {
             update::install_update,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to start Trellis")
+        .expect("failed to start Layers")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 app::end(app);
@@ -113,7 +113,7 @@ pub fn run() {
                         continue;
                     };
                     if let Err(message) = app::open_path(app, None, &path) {
-                        app.dialog().message(message).title("Trellis").show(|_| {});
+                        app.dialog().message(message).title("Layers").show(|_| {});
                     }
                 }
             }

@@ -281,7 +281,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   /** Everything typed is entered and nothing is only being tried out. */
   const settled = async () => { await commit(); await settleRules.current?.(); };
 
-  const lossText = (result: SaveResult) => `Trellis can't keep these parts of the original: ${(result.info ?? info)?.warnings.join(", ")}. Saving over it would remove them.${result.reason ? ` Why: ${result.reason}.` : ""}`;
+  const lossText = (result: SaveResult) => `Layers can't keep these parts of the original: ${(result.info ?? info)?.warnings.join(", ")}. Saving over it would remove them.${result.reason ? ` Why: ${result.reason}.` : ""}`;
 
   async function pickAndSave(name: string, directory?: string): Promise<boolean> {
     const base = directory ? `${directory}/${name}` : info?.path ? info.path.replace(/[^/]*$/, name) : name;
@@ -628,7 +628,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
       )}
       {info.warnings.length > 0 && showWarnings && (
         <div className="banner" role="status">
-          <span>This file has parts Trellis can't keep: <b>{info.warnings.join(", ")}</b>. The original won't be overwritten unless you confirm.</span>
+          <span>This file has parts Layers can't keep: <b>{info.warnings.join(", ")}</b>. The original won't be overwritten unless you confirm.</span>
           <Button variant="ghost" size="sm" onClick={() => setShowWarnings(false)}>Dismiss</Button>
         </div>
       )}

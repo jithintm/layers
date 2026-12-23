@@ -1,11 +1,11 @@
 [package]
-name = "trellis"
+name = "layers"
 version = "0.2.0"
 edition = "2021"
 publish = false
 
 [lib]
-name = "trellis_lib"
+name = "layers_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]

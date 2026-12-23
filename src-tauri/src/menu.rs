@@ -15,7 +15,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &Submenu::with_items(
                 app,
-                "Trellis",
+                "Layers",
                 true,
                 &[
                     &PredefinedMenuItem::about(app, None, Some(AboutMetadata::default()))?,
@@ -29,7 +29,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &PredefinedMenuItem::hide(app, None)?,
                     &PredefinedMenuItem::hide_others(app, None)?,
                     &line()?,
-                    &item(app, "quit", "Quit Trellis", "Cmd+Q")?,
+                    &item(app, "quit", "Quit Layers", "Cmd+Q")?,
                 ],
             )?,
             &Submenu::with_items(

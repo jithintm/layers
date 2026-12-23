@@ -1,4 +1,4 @@
-//! Newer versions: one that was put on this Mac while Trellis ran, or one published on GitHub.
+//! Newer versions: one that was put on this Mac while Layers ran, or one published on GitHub.
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -101,7 +101,7 @@ pub fn reopen() {
         None => std::env::current_exe().and_then(|p| std::process::Command::new(p).spawn()).map(|_| ()),
     };
     if let Err(e) = opened {
-        eprintln!("Could not reopen Trellis: {e}");
+        eprintln!("Could not reopen Layers: {e}");
     }
 }
 

@@ -45,7 +45,7 @@ pub struct Entry {
 pub struct Last {
     pub tabs: Vec<Entry>,
     pub active: usize,
-    /// Trellis was restarted on purpose, so what comes back is not a rescue.
+    /// Layers was restarted on purpose, so what comes back is not a rescue.
     #[serde(default)]
     pub restart: bool,
 }
@@ -56,7 +56,7 @@ pub struct Store {
     run: String,
 }
 
-/// Lets the next Trellis take over while this one ends.
+/// Lets the next Layers take over while this one ends.
 pub fn release() {
     if let Some(lock) = LOCK.get() {
         let _ = lock.unlock();
@@ -64,7 +64,7 @@ pub fn release() {
 }
 
 impl Store {
-    /// Nothing if another Trellis is using this folder.
+    /// Nothing if another Layers is using this folder.
     pub fn open(dir: PathBuf) -> Option<Store> {
         private_dir(&dir).ok()?;
         let lock = File::create(dir.join("lock")).ok()?;

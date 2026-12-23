@@ -352,7 +352,7 @@ impl Client {
 }
 
 fn respond(mut stream: &TcpStream, message: &str) {
-    let body = format!("<!doctype html><meta charset=utf-8><title>Trellis</title><p style=\"font:16px -apple-system\">{message}</p>");
+    let body = format!("<!doctype html><meta charset=utf-8><title>Layers</title><p style=\"font:16px -apple-system\">{message}</p>");
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -390,11 +390,11 @@ fn wait_for_code(listener: TcpListener, state: &str, timeout: Duration) -> Res<S
         if let Some(code) = param("code") {
             respond(
                 &stream,
-                "Signed in. You can close this tab and return to Trellis.",
+                "Signed in. You can close this tab and return to Layers.",
             );
             return Ok(code);
         }
-        respond(&stream, "Sign in was not completed. Return to Trellis.");
+        respond(&stream, "Sign in was not completed. Return to Layers.");
         return Err(param("error_description").unwrap_or_else(|| "Sign in was cancelled.".into()));
     }
     Err("Sign in timed out.".into())

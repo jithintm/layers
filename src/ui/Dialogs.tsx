@@ -143,7 +143,7 @@ export function OneDriveDialog({ mode, defaultName, onClose, onOpenItem, onSaveH
             {status && !status.folder && !status.signedIn && (
               <>
                 <p className="hint">
-                  Install <b>OneDrive</b> from the Mac App Store and sign in with your Microsoft account. Trellis can then open and save
+                  Install <b>OneDrive</b> from the Mac App Store and sign in with your Microsoft account. Layers can then open and save
                   files in your OneDrive folder, and OneDrive syncs them.
                 </p>
                 <div className="actions"><Button variant="secondary" onClick={() => void refresh()}>Check again</Button></div>

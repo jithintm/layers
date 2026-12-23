@@ -45,10 +45,10 @@ pub fn store_switch(app: &AppHandle) {
 }
 
 const OFF: &str =
-    "Agent access is off. The user can turn it on in the menu bar: Trellis > Allow AI Agents.";
+    "Agent access is off. The user can turn it on in the menu bar: Layers > Allow AI Agents.";
 
 pub fn socket_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TRELLIS_SOCKET") {
+    if let Some(path) = std::env::var_os("LAYERS_SOCKET") {
         return Some(path.into());
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -57,7 +57,7 @@ pub fn socket_path() -> Option<PathBuf> {
 
 static LISTENING: AtomicBool = AtomicBool::new(false);
 
-/// Frees the socket for the Trellis that is about to replace this one.
+/// Frees the socket for the Layers that is about to replace this one.
 pub fn release() {
     if LISTENING.swap(false, Ordering::SeqCst) {
         if let Some(path) = socket_path() {
@@ -118,7 +118,7 @@ fn answer(app: &AppHandle, stream: UnixStream) {
                 &request["arguments"],
             )
         }))
-        .unwrap_or_else(|_| Err("Trellis could not do that.".into()));
+        .unwrap_or_else(|_| Err("Layers could not do that.".into()));
         let reply = match result {
             Ok(outcome) => {
                 if tool == "open_workbook" || tool == "save_workbook" {
@@ -565,7 +565,7 @@ fn open(tabs: &mut Tabs, args: &Value) -> Res<Outcome> {
     }
     let ext = files::extension(&file_name(path));
     if !SPREADSHEETS.contains(&ext.as_str()) {
-        return Err(format!("Trellis opens {} files.", SPREADSHEETS.join(", ")));
+        return Err(format!("Layers opens {} files.", SPREADSHEETS.join(", ")));
     }
     let real = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let open = tabs

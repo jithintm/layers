@@ -12,7 +12,7 @@ export type Update =
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** Looks for a newer Trellis: on this Mac all the time, on GitHub once a day and when asked. */
+/** Looks for a newer Layers: on this Mac all the time, on GitHub once a day and when asked. */
 export function useUpdates(beforeRestart: () => Promise<unknown>) {
   const [update, setUpdate] = useState<Update | null>(null);
   const now = useRef(update);
@@ -33,7 +33,7 @@ export function useUpdates(beforeRestart: () => Promise<unknown>) {
       localStorage.setItem("updateChecked", String(Date.now()));
       if ((now.current as Update | null)?.kind === "ready") return;
       if (newer && (asked || newer !== later.current)) setUpdate({ kind: "available", version: newer });
-      else if (asked) note(`Trellis ${current} is the newest version.`);
+      else if (asked) note(`Layers ${current} is the newest version.`);
     } catch (e) { if (asked) note(String(e)); }
   }
 

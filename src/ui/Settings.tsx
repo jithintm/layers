@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Dialog, DialogContent } from "@/registry/components/dialog/dialog";
-import dusk from "../icons/trellis-dusk.svg";
-import night from "../icons/trellis-night.svg";
+import dusk from "../icons/layers-dusk.svg";
+import night from "../icons/layers-night.svg";
 import { api } from "../api";
 
 const ICONS = [{ id: "dusk", name: "Dusk", image: dusk }, { id: "night", name: "Night", image: night }];

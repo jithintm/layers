@@ -2,8 +2,8 @@
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        trellis_lib::mcp::serve();
+        layers_lib::mcp::serve();
     } else {
-        trellis_lib::run();
+        layers_lib::run();
     }
 }

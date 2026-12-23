@@ -48,7 +48,7 @@ fn open_inner(name: &str, bytes: &[u8]) -> Res<Loaded> {
             let doc = import_scanned(name, bytes, &warnings)?;
             match uncalculated(bytes, &doc) {
                 Ok(0) => {}
-                Ok(n) => warnings.push(format!("{n} formulas Trellis can't calculate")),
+                Ok(n) => warnings.push(format!("{n} formulas Layers can't calculate")),
                 Err(_) => warnings.push("formulas that couldn't be checked".into()),
             }
             let save_in_place = ext == "xlsx" && warnings.is_empty();
@@ -60,7 +60,7 @@ fn open_inner(name: &str, bytes: &[u8]) -> Res<Loaded> {
             })
         }
         "xls" | "xlsb" | "ods" => open_legacy(name, bytes),
-        _ => Err(format!("Trellis can't open .{ext} files.")),
+        _ => Err(format!("Layers can't open .{ext} files.")),
     }
 }
 
@@ -396,7 +396,7 @@ pub fn to_bytes(doc: &Doc, name: &str, sheet: u32) -> Res<Vec<u8>> {
             Ok(out)
         }
         ext => Err(format!(
-            "Trellis can't save .{ext} files. Use .xlsx, .csv or .tsv."
+            "Layers can't save .{ext} files. Use .xlsx, .csv or .tsv."
         )),
     }
 }
@@ -406,7 +406,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
     let dir = target.parent().ok_or("Invalid path")?;
     let file = target.file_name().ok_or("Invalid path")?.to_string_lossy();
     // Keeps the real extension: macOS types a file by it, and the rename carries that along.
-    let temp = dir.join(format!(".trellis-{}-{file}", std::process::id()));
+    let temp = dir.join(format!(".layers-{}-{file}", std::process::id()));
     let result = (|| {
         use std::io::Write;
         let mut out = fs::File::create(&temp)?;

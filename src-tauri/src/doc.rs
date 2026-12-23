@@ -1017,7 +1017,7 @@ impl Doc {
             }
         }
         if what == "formats" && styles.is_empty() {
-            return Err("Only cells copied in Trellis, without hidden rows, bring their formatting.".into());
+            return Err("Only cells copied in Layers, without hidden rows, bring their formatting.".into());
         }
         if text.is_empty() && copied.is_none() {
             return Err("There is nothing to paste.".into());

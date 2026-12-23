@@ -34,10 +34,10 @@ jobs:
       - run: |
           mkdir out
           built=src-tauri/target/universal-apple-darwin/release/bundle/macos
-          ditto -c -k --keepParent "$built/Trellis.app" out/Trellis-macos-universal.zip
-          cp "$built/Trellis.app.tar.gz" out/
-          node scripts/latest.mjs "$GITHUB_REF_NAME" "$built/Trellis.app.tar.gz.sig"
+          ditto -c -k --keepParent "$built/Layers.app" out/Layers-macos-universal.zip
+          cp "$built/Layers.app.tar.gz" out/
+          node scripts/latest.mjs "$GITHUB_REF_NAME" "$built/Layers.app.tar.gz.sig"
           mv latest.json out/
-          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "Trellis ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "Layers ${GITHUB_REF_NAME#v}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

@@ -135,7 +135,7 @@ fn xlsx_and_csv_round_trip() {
 
 #[test]
 fn atomic_write_replaces_and_damaged_files_error() {
-    let dir = std::env::temp_dir().join(format!("trellis-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("layers-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("f.csv");
     write_atomic(&path, b"one").unwrap();
@@ -149,7 +149,7 @@ fn atomic_write_replaces_and_damaged_files_error() {
 
 #[test]
 fn fixtures_from_other_writers() {
-    let Ok(dir) = std::env::var("TRELLIS_FIXTURES") else {
+    let Ok(dir) = std::env::var("LAYERS_FIXTURES") else {
         return;
     };
     let read = |n: &str| std::fs::read(format!("{dir}/{n}")).unwrap();
@@ -250,7 +250,7 @@ fn unknown_functions_block_saving_in_place() {
     let from_excel = with_cached_value(&to_bytes(&d, "u.xlsx", 0).unwrap(), "5");
     let loaded = open_bytes("u.xlsx", &from_excel).unwrap();
     assert!(!loaded.save_in_place);
-    assert_eq!(loaded.warnings, ["1 formulas Trellis can't calculate"]);
+    assert_eq!(loaded.warnings, ["1 formulas Layers can't calculate"]);
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn undo_never_reverts_more_than_the_last_edit() {
 
 #[test]
 fn saved_file_for_external_check() {
-    let Ok(dir) = std::env::var("TRELLIS_FIXTURES") else {
+    let Ok(dir) = std::env::var("LAYERS_FIXTURES") else {
         return;
     };
     let mut d = doc(&[

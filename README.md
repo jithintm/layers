@@ -1,22 +1,24 @@
-# Trellis
+<img src="src/icons/layers-dusk.svg" width="96" alt="Layers icon" />
 
-![Trellis showing a sample wholesale orders workbook, with other files open as tabs](docs/screenshot.png)
+# Layers
+
+![Layers showing a sample wholesale orders workbook, with other files open as tabs](docs/screenshot.png)
 
 A spreadsheet app for macOS. Tauri 2, React with [uiarc](https://github.com/kuratlielia/uiarc) components, and the [IronCalc](https://github.com/ironcalc/ironcalc) engine.
 
 ## Install
 
-Download `Trellis-macos-universal.zip` from the [latest release](https://github.com/jithintm/trellis/releases/latest), unzip it and move Trellis to Applications. It needs macOS 12 or later. Trellis is not signed with an Apple developer certificate, so the first time macOS blocks it: open System Settings, Privacy & Security, and choose Open Anyway.
+Download `Layers-macos-universal.zip` from the [latest release](https://github.com/jithintm/layers/releases/latest), unzip it and move Layers to Applications. It needs macOS 12 or later. Layers is not signed with an Apple developer certificate, so the first time macOS blocks it: open System Settings, Privacy & Security, and choose Open Anyway.
 
 ## Build
 
     npm install
     npm run build
-    open src-tauri/target/release/bundle/macos/Trellis.app
+    open src-tauri/target/release/bundle/macos/Layers.app
 
-`npm test` runs the core tests. Set `TRELLIS_FIXTURES` to a folder holding `in.xlsx`, `old.xls` and `doc.ods` to include the import tests.
+`npm test` runs the core tests. Set `LAYERS_FIXTURES` to a folder holding `in.xlsx`, `old.xls` and `doc.ods` to include the import tests.
 
-Trellis was called Sheaf until 0.2.0. Its settings and recovery copies still use the old name (`dev.sheaf.app`), so nothing has to be moved.
+Layers was called Sheaf until 0.2.0. Its settings and recovery copies still use the old name (`dev.sheaf.app`), so nothing has to be moved.
 
 ## Files
 
@@ -28,20 +30,20 @@ Trellis was called Sheaf until 0.2.0. Its settings and recovery copies still use
 | xls, xlsb | values and formulas, no formatting | as xlsx |
 | ods | values only | as xlsx |
 
-Saving an xlsx file changes only the parts you edited, so charts and images made in Excel stay in the file even though Trellis does not show them. Comments and dropdown lists made in Excel stay too, and you can use them: a blue corner marks a comment (point at it, or ⇧F2), and a cell with a list has an arrow (or ⌥↓). Trellis cannot add or change either, and does not stop you typing something that is not on the list. The result is read back and checked before it replaces the original. If an edit makes that impossible, Trellis says what would be lost and asks first. Macros are not kept.
+Saving an xlsx file changes only the parts you edited, so charts and images made in Excel stay in the file even though Layers does not show them. Comments and dropdown lists made in Excel stay too, and you can use them: a blue corner marks a comment (point at it, or ⇧F2), and a cell with a list has an arrow (or ⌥↓). Layers cannot add or change either, and does not stop you typing something that is not on the list. The result is read back and checked before it replaces the original. If an edit makes that impossible, Layers says what would be lost and asks first. Macros are not kept.
 
 ## Tabs
 
 Every workbook opens as a tab in one window, listed in a sidebar. There is no title bar.
-Drag a tab to reorder it. If Trellis quits unexpectedly, your open tabs and unsaved changes come back next time; the file itself is never written without a save.
+Drag a tab to reorder it. If Layers quits unexpectedly, your open tabs and unsaved changes come back next time; the file itself is never written without a save.
 Collapse the sidebar with its button or ⌘\\; while collapsed, move to the left edge to peek at it.
 ⌘T or ⌘N new tab, ⌘W close tab, ⇧⌘W close window, ⌃Tab / ⌃⇧Tab next and previous, ⌘1–⌘9 jump to a tab.
 
 ## Keys
 
-⇧⌘F, or the filter button, puts a filter on the selected table. Click the arrow in a header cell to choose values. Edits, copy and delete only touch rows on screen. What is filtered shows above the sheet; click ✕ there to clear it. A filter you add in Trellis is not saved in the file (one the file already had stays in it), and SUBTOTAL still counts hidden rows.
+⇧⌘F, or the filter button, puts a filter on the selected table. Click the arrow in a header cell to choose values. Edits, copy and delete only touch rows on screen. What is filtered shows above the sheet; click ✕ there to clear it. A filter you add in Layers is not saved in the file (one the file already had stays in it), and SUBTOTAL still counts hidden rows.
 
-⌘P opens Quick Open. It lists recent and nearby spreadsheets, and typing searches every file name in your home folder and external drives through Spotlight. Spreadsheets open in Trellis; other files open in their usual app. ⌘O opens the macOS file dialog.
+⌘P opens Quick Open. It lists recent and nearby spreadsheets, and typing searches every file name in your home folder and external drives through Spotlight. Spreadsheets open in Layers; other files open in their usual app. ⌘O opens the macOS file dialog.
 
 ⌘ with an arrow key jumps to the edge of the data. The address box takes a cell, a range, a sheet name or `Sheet!A1`. ⌘= and ⌘- zoom, ⌘0 resets.
 
@@ -59,22 +61,22 @@ Enter commits. Shift+Enter or Option+Enter adds a line inside the cell.
 
 ## Updates
 
-Once a day, and when you choose Trellis, Check for Updates, Trellis asks GitHub whether a newer release is out. Only the request itself is sent. Update downloads it and puts it in place while Trellis keeps running; only a file signed with the release key is accepted. Restart then opens the new version with the same tabs and unsaved changes; filters and undo history start afresh. The same line appears if you replace the app in Applications yourself.
+Once a day, and when you choose Layers, Check for Updates, Layers asks GitHub whether a newer release is out. Only the request itself is sent. Update downloads it and puts it in place while Layers keeps running; only a file signed with the release key is accepted. Restart then opens the new version with the same tabs and unsaved changes; filters and undo history start afresh. The same line appears if you replace the app in Applications yourself.
 
 To publish: raise `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, commit, then push a tag such as `v0.2.0`. GitHub builds, signs and publishes it, using the `TAURI_SIGNING_PRIVATE_KEY` repository secret.
 
 ## Charts
 
-⇧⌘C, or the pie button, opens the chart screen. Trellis finds the tables in the workbook; tick one, or several to add them together by matching headings. Choose what to show, what to group by (dates can be grouped by day, month or year), and pie, bars or line. Copy or save the chart as a picture, or add its numbers as a new sheet. Keep beside sheet puts a chart next to the grid, where it follows your edits. Kept charts are stored by Trellis on this Mac, not in the workbook, and rows hidden by a filter are left out.
+⇧⌘C, or the pie button, opens the chart screen. Layers finds the tables in the workbook; tick one, or several to add them together by matching headings. Choose what to show, what to group by (dates can be grouped by day, month or year), and pie, bars or line. Copy or save the chart as a picture, or add its numbers as a new sheet. Keep beside sheet puts a chart next to the grid, where it follows your edits. Kept charts are stored by Layers on this Mac, not in the workbook, and rows hidden by a filter are left out.
 
 ## Agents
 
-Claude Code and other agents that speak MCP can read, total and edit the workbooks open in Trellis, unsaved changes included. No AI is built in, and this is off until you turn it on:
+Claude Code and other agents that speak MCP can read, total and edit the workbooks open in Layers, unsaved changes included. No AI is built in, and this is off until you turn it on:
 
-1. In the menu bar, choose Trellis, Allow AI Agents.
-2. Add Trellis to your agent. For Claude Code:
+1. In the menu bar, choose Layers, Allow AI Agents.
+2. Add Layers to your agent. For Claude Code:
 
-       claude mcp add --scope user trellis -- /Applications/Trellis.app/Contents/MacOS/trellis mcp
+       claude mcp add --scope user layers -- /Applications/Layers.app/Contents/MacOS/layers mcp
 
 Every edit shows in the window at once and is one ⌘Z. Nothing is written to disk until the agent calls its save tool, which never replaces another file and refuses to save over an original that would lose content. Whatever an agent reads goes to that agent's provider. While the switch is on, any program running under your macOS account can connect.
 

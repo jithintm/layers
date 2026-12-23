@@ -1,5 +1,5 @@
 //! Saves by changing only the edited parts of the original file, so charts, images, comments and
-//! everything else Trellis does not draw stay exactly as they were.
+//! everything else Layers does not draw stay exactly as they were.
 //!
 //! The original is read again and given the same shape changes (rows, columns, sheets). What still
 //! differs from the open workbook is what the user changed, and becomes a patch. The patched file
@@ -473,13 +473,13 @@ fn sheet_ops(
         .iter()
         .any(|(_, _, to)| names.iter().any(|n| n.eq_ignore_ascii_case(to)));
     for (i, from, to) in &renamed {
-        let spare = format!("trellis~{i}");
+        let spare = format!("layers~{i}");
         let first = if swapped { &spare } else { *to };
         ops.push(json!({ "op": "rename", "oldName": from, "newName": first }));
     }
     if swapped {
         for (i, _, to) in &renamed {
-            ops.push(json!({ "op": "rename", "oldName": format!("trellis~{i}"), "newName": to }));
+            ops.push(json!({ "op": "rename", "oldName": format!("layers~{i}"), "newName": to }));
         }
     }
     let theme = &now.workbook.theme;

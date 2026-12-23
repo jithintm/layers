@@ -26,7 +26,7 @@ fn sheet(bytes: &[u8], n: u32) -> String {
     String::from_utf8(part(bytes, &format!("xl/worksheets/sheet{n}.xml"))).unwrap()
 }
 
-/// Everything Trellis does not draw is still there, byte for byte.
+/// Everything Layers does not draw is still there, byte for byte.
 fn kept(bytes: &[u8]) {
     for name in names(RICH) {
         let carried = ["drawings/drawing", "media/", "comments", "vmlDrawing", "theme/", "docProps"];

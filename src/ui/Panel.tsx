@@ -336,7 +336,7 @@ export function ChartsPanel({ file, charts, sheets, version, onChange, onEdit, o
       ))}
       {!charts.length && <p className="hint">Charts you keep here stay up to date as cells change.</p>}
       <Button size="sm" variant="secondary" onClick={onAdd}>Add a chart…</Button>
-      {charts.length > 0 && <p className="hint">Trellis keeps these on this Mac. They are not part of the Excel file; use Copy picture to share one.</p>}
+      {charts.length > 0 && <p className="hint">Layers keeps these on this Mac. They are not part of the Excel file; use Copy picture to share one.</p>}
     </>
   );
 }
