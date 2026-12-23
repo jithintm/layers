@@ -388,7 +388,7 @@ impl Extras {
         let mut on: Vec<[u32; 4]> = Vec::new();
         for list in &here.lists {
             let boxes = boxes(&list.on);
-            // A list Sheaf can't work out gets no arrow.
+            // A list Trellis can't work out gets no arrow.
             let Some(b) = boxes.first() else { continue };
             if self.source(doc, &origin, *first, list, b[0], b[1]).is_some() {
                 on.extend(boxes);

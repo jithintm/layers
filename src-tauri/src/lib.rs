@@ -5,6 +5,7 @@ mod extras;
 mod extras_tests;
 pub mod files;
 mod filter;
+mod icon;
 pub mod mcp;
 mod menu;
 pub mod onedrive;
@@ -38,6 +39,7 @@ pub fn run() {
             let on = app::agent::allowed(app.handle());
             app.state::<app::agent::Switch>().0.set_checked(on)?;
             app::agent::listen(app.handle().clone());
+            app::start_icon(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -93,12 +95,14 @@ pub fn run() {
             app::onedrive_open,
             app::onedrive_save,
             app::restart,
+            app::app_icon,
+            app::set_app_icon,
             update::update_installed,
             update::check_update,
             update::install_update,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to start Sheaf")
+        .expect("failed to start Trellis")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 app::end(app);
@@ -109,7 +113,7 @@ pub fn run() {
                         continue;
                     };
                     if let Err(message) = app::open_path(app, None, &path) {
-                        app.dialog().message(message).title("Sheaf").show(|_| {});
+                        app.dialog().message(message).title("Trellis").show(|_| {});
                     }
                 }
             }

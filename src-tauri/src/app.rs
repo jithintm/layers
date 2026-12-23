@@ -47,9 +47,9 @@ struct Session {
     extras: Option<Extras>,
     /// Why the last save could not do that.
     refused: Option<String>,
-    /// Brought back after Sheaf stopped without saving, and not yet answered.
+    /// Brought back after Trellis stopped without saving, and not yet answered.
     recovered: bool,
-    /// The charts next to the sheet. Sheaf keeps them; they are not in the file.
+    /// The charts next to the sheet. Trellis keeps them; they are not in the file.
     charts: Value,
     /// The last revision looked at, and the last one copied, for recovery.
     copied: (u64, u64),
@@ -356,7 +356,7 @@ impl Tabs {
         let s = self.sessions.get_mut(&tab).ok_or("That tab is closed.")?;
         let revision = s.doc.revision;
         let over = same || !chosen;
-        // A format Sheaf cannot write has to go somewhere else.
+        // A format Trellis cannot write has to go somewhere else.
         if over && !s.keeps() && !s.save_in_place && !replace {
             return Ok(json!({ "status": "lossy", "info": s.info() }));
         }
@@ -528,7 +528,7 @@ pub struct App {
     restarting: std::sync::atomic::AtomicBool,
 }
 
-/// Writes down every tab and all unsaved work, for the Sheaf that opens next.
+/// Writes down every tab and all unsaved work, for the Trellis that opens next.
 fn keep_all(app: &App, store: &Store) -> Res<()> {
     let _copying = lock(&app.copying);
     let mut tabs = lock(&app.tabs);
@@ -553,7 +553,7 @@ fn keep_all(app: &App, store: &Store) -> Res<()> {
     Ok(())
 }
 
-/// Ends Sheaf and opens it again, as the version now installed, with the same tabs and unsaved work.
+/// Ends Trellis and opens it again, as the version now installed, with the same tabs and unsaved work.
 #[tauri::command]
 pub fn restart(handle: AppHandle, app: State<App>) -> Res<()> {
     let restarting = |on| {
@@ -564,7 +564,7 @@ pub fn restart(handle: AppHandle, app: State<App>) -> Res<()> {
     let kept = match app.store.get() {
         Some(Some(store)) => keep_all(&app, store),
         _ if lock(&app.tabs).sessions.values().any(|s| s.doc.dirty()) => {
-            Err("another copy of Sheaf is open".into())
+            Err("another copy of Trellis is open".into())
         }
         _ => Ok(()),
     };
@@ -746,6 +746,8 @@ struct Settings {
     recent: Vec<PathBuf>,
     /// Lets agents such as Claude Code in. Off unless the user turns it on.
     agents: bool,
+    /// Which of `icon::NAMES` is shown; empty means the first.
+    icon: String,
 }
 
 fn settings_path(app: &AppHandle) -> Res<PathBuf> {
@@ -769,6 +771,37 @@ fn store_settings(app: &AppHandle, value: &Settings) -> Res<()> {
     fs::create_dir_all(path.parent().ok_or("Invalid path")?).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     files::write_atomic(&path, &bytes)
+}
+
+fn icon_name(app: &AppHandle) -> &'static str {
+    let picked = settings(app).icon;
+    let names = crate::icon::NAMES;
+    names.into_iter().find(|n| *n == picked).unwrap_or(names[0])
+}
+
+/// Puts the picked icon back, also after an update brought a fresh app file.
+pub fn start_icon(app: &AppHandle) {
+    crate::icon::show(icon_name(app), crate::update::bundle());
+}
+
+#[tauri::command]
+pub fn app_icon(app: AppHandle) -> &'static str {
+    icon_name(&app)
+}
+
+/// Not async, so it runs on the main thread, where the Dock icon has to be set.
+#[tauri::command]
+pub fn set_app_icon(app: AppHandle, name: String) -> Res<()> {
+    if !crate::icon::NAMES.contains(&name.as_str()) {
+        return Err("There is no such icon.".into());
+    }
+    let mut s = settings(&app);
+    s.icon = name;
+    store_settings(&app, &s)?;
+    if crate::icon::show(icon_name(&app), crate::update::bundle()) {
+        return Ok(());
+    }
+    Err("The icon changes while Trellis is open, but not on its file. Is Trellis in your Applications folder?".into())
 }
 
 fn remember(app: &AppHandle, path: &Path) {

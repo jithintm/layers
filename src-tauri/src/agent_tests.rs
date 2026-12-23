@@ -245,7 +245,7 @@ fn edits_sheets_rows_and_looks() {
 
 #[test]
 fn opens_and_saves_without_disturbing_the_user() {
-    let dir = std::env::temp_dir().join(format!("sheaf-agent-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("trellis-agent-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let dir = fs::canonicalize(dir).unwrap();

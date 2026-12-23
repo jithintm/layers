@@ -123,7 +123,7 @@ fn values_paste_without_formulas_or_looks() {
 #[test]
 fn special_paste_explains_itself() {
     let mut d = sample();
-    assert!(d.paste_special(at(0, 5, 1, 5, 1), "from elsewhere", "formats").unwrap_err().contains("copied in Sheaf"));
+    assert!(d.paste_special(at(0, 5, 1, 5, 1), "from elsewhere", "formats").unwrap_err().contains("copied in Trellis"));
     d.paste_special(at(0, 5, 1, 5, 1), "a\tb\r\n1\t2\r\n", "swapped").unwrap();
     assert_eq!(d.content(0, 5, 2).unwrap(), "1");
     assert_eq!(d.content(0, 6, 1).unwrap(), "b");

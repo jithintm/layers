@@ -1,4 +1,4 @@
-//! Newer versions: one that was put on this Mac while Sheaf ran, or one published on GitHub.
+//! Newer versions: one that was put on this Mac while Trellis ran, or one published on GitHub.
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -88,7 +88,7 @@ pub async fn install_update(app: AppHandle) -> Res<()> {
         .map_err(said)
 }
 
-fn bundle() -> Option<PathBuf> {
+pub fn bundle() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
     let app = program.ancestors().nth(3)?;
     (app.extension()? == "app").then(|| app.to_path_buf())
@@ -101,7 +101,7 @@ pub fn reopen() {
         None => std::env::current_exe().and_then(|p| std::process::Command::new(p).spawn()).map(|_| ()),
     };
     if let Err(e) = opened {
-        eprintln!("Could not reopen Sheaf: {e}");
+        eprintln!("Could not reopen Trellis: {e}");
     }
 }
 

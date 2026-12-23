@@ -1,11 +1,11 @@
 [package]
-name = "sheaf"
+name = "trellis"
 version = "0.2.0"
 edition = "2021"
 publish = false
 
 [lib]
-name = "sheaf_lib"
+name = "trellis_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
@@ -33,6 +33,9 @@ base64 = "0.22"
 rand = "0.8"
 url = "2"
 chrono = "0.4"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSResponder", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSString"] }
 
 [patch.crates-io]
 ironcalc = { path = "../vendor/ironcalc" }

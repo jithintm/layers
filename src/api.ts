@@ -89,6 +89,8 @@ export const api = {
   moveTab: (tab: number, to: number) => queued(() => invoke<TabList>("move_tab", { tab, to })),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   clipboardText: () => invoke<string>("clipboard_text"),
+  appIcon: () => invoke<string>("app_icon"),
+  setAppIcon: (name: string) => invoke<void>("set_app_icon", { name }),
   updateInstalled: () => invoke<boolean>("update_installed"),
   checkUpdate: () => invoke<{ current: string; newer: string | null }>("check_update"),
   installUpdate: () => invoke<void>("install_update"),

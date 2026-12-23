@@ -19,7 +19,7 @@ pub struct Found {
     pub name: String,
     pub folder: String,
     pub recent: bool,
-    /// Whether Sheaf can open it; other files go to their usual app.
+    /// Whether Trellis can open it; other files go to their usual app.
     pub sheet: bool,
 }
 
@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn lists_recent_first_then_only_spreadsheets() {
-        let home = std::env::temp_dir().join(format!("sheaf-quick-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("trellis-quick-{}", std::process::id()));
         let docs = home.join("Documents");
         fs::create_dir_all(docs.join("sub/deeper")).unwrap();
         fs::create_dir_all(docs.join(".hidden")).unwrap();

@@ -15,12 +15,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &Submenu::with_items(
                 app,
-                "Sheaf",
+                "Trellis",
                 true,
                 &[
                     &PredefinedMenuItem::about(app, None, Some(AboutMetadata::default()))?,
                     &item(app, "checkUpdates", "Check for Updates…", "")?,
                     &line()?,
+                    &item(app, "settings", "Settings…", "Cmd+,")?,
                     &agents,
                     &line()?,
                     &PredefinedMenuItem::services(app, None)?,
@@ -28,7 +29,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &PredefinedMenuItem::hide(app, None)?,
                     &PredefinedMenuItem::hide_others(app, None)?,
                     &line()?,
-                    &item(app, "quit", "Quit Sheaf", "Cmd+Q")?,
+                    &item(app, "quit", "Quit Trellis", "Cmd+Q")?,
                 ],
             )?,
             &Submenu::with_items(

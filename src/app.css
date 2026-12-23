@@ -248,3 +248,8 @@ details[open] > summary { margin-bottom: 10px; }
 .update-later { padding: 3px; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); line-height: 0; }
 .update-later:hover { background: color-mix(in oklab, var(--foreground) 9%, transparent); }
 .status .update { gap: 6px; padding-block: 2px; }
+.icons { display: flex; gap: 12px; }
+.icons button { display: grid; flex: 1; justify-items: center; gap: 4px; padding: 12px 12px 10px; border: 1px solid transparent; border-radius: 12px; background: var(--soft); color: var(--foreground); font-size: 13px; }
+.icons button:hover { background: color-mix(in oklab, var(--foreground) 9%, var(--surface)); }
+.icons button[aria-checked="true"] { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 13%, transparent); }
+.icons img { width: 96px; height: 96px; }
