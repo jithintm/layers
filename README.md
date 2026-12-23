@@ -8,7 +8,11 @@ A spreadsheet app for macOS. Tauri 2, React with [uiarc](https://github.com/kura
 
 ## Install
 
-Download `Layers-macos-universal.zip` from the [latest release](https://github.com/jithintm/layers/releases/latest), unzip it and move Layers to Applications. It needs macOS 12 or later. Layers is not signed with an Apple developer certificate, so the first time macOS blocks it: open System Settings, Privacy & Security, and choose Open Anyway.
+    curl -fsSL https://raw.githubusercontent.com/jithintm/layers/main/install.sh | sh
+
+This puts the latest version in Applications. Run it again to update; your files and settings are not touched.
+
+Or download `Layers-macos-universal.zip` from the [latest release](https://github.com/jithintm/layers/releases/latest), unzip it and move Layers to Applications. It needs macOS 12 or later. Layers is not signed with an Apple developer certificate, so macOS blocks a copy downloaded in a browser the first time: open System Settings, Privacy & Security, and choose Open Anyway.
 
 ## Build
 
