@@ -255,3 +255,4 @@ details[open] > summary { margin-bottom: 10px; }
 .icons img { width: 96px; height: 96px; }
 :root { --lift: var(--surface); }
 :root[data-theme="dark"] { --lift: oklch(36% .002 286); }
+:root[data-clear] { --scrim: transparent; }

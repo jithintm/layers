@@ -31,14 +31,13 @@ export function plan(data: ChartData | null, look: Look) {
   return { drawn, shown, ranked, what, about, heading: look.title ?? `${what} by ${groupBy ?? "table"}${period ? ` (${period})` : ""}` };
 }
 
-export function paint(target: HTMLCanvasElement, width: number, height: number, scale: number, mode: "light" | "dark", p: ReturnType<typeof plan>) {
+export function paint(target: HTMLCanvasElement, width: number, height: number, scale: number, mode: "light" | "screen", p: ReturnType<typeof plan>) {
   target.width = Math.round(width * scale);
   target.height = Math.round(height * scale);
   const ctx = target.getContext("2d")!;
   ctx.scale(scale, scale);
   return draw(ctx, width, height, p.drawn, p.heading, p.shown, mode);
 }
-export const theme = () => (document.documentElement.dataset.theme === "dark" ? "dark" as const : "light" as const);
 
 /** Finds a chart's tables again after rows, columns or sheets moved. */
 export function locate(chart: SavedChart, tables: ChartTable[], sheets: SheetInfo[]): ChartSpec | null {

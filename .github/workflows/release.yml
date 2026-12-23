@@ -26,10 +26,11 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - run: npm ci
       - run: npm test
-      - run: npx tauri build --target universal-apple-darwin --config src-tauri/tauri.release.json
+      - run: scripts/build-signed.sh --target universal-apple-darwin --config src-tauri/tauri.release.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+          LAYERS_CERTIFICATE: ${{ secrets.LAYERS_CERTIFICATE }}
       # One step, so nobody is offered a release whose files are still missing.
       - run: |
           mkdir out

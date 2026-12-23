@@ -1,3 +1,4 @@
+import { useLook } from "../look";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/registry/components/button/button";
@@ -7,7 +8,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/registry/components/toggle-group
 import { api, cellName, type ChartData, type ChartTable, type SavedChart, type SheetInfo, type WorkbookApi } from "../api";
 import { show, type Hit, type Kind } from "./chart";
 import { Pick } from "./Pick";
-import { paint, plan, same, SUMS, theme } from "./plan";
+import { paint, plan, same, SUMS } from "./plan";
 
 const WIDTH = 620, HEIGHT = 330;
 const TABLE = "\u0001table";
@@ -82,8 +83,9 @@ export function ChartDialog({ open, file, at, name, sheets, start, onKeep, onClo
   const look = { kind, title, op: counting ? "count" : op, column: counting ? null : measure, groupBy: groupBy === TABLE ? null : groupBy, period: dated ? period : null };
   const view = plan(data, look);
   const { drawn, shown, ranked, what, about, heading } = view;
+  useLook();
   useEffect(() => {
-    if (canvas.current && data) hits.current = paint(canvas.current, WIDTH, HEIGHT, window.devicePixelRatio || 1, theme(), view);
+    if (canvas.current && data) hits.current = paint(canvas.current, WIDTH, HEIGHT, window.devicePixelRatio || 1, "screen", view);
   });
 
   const image = () => {

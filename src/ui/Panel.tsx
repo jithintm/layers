@@ -1,3 +1,4 @@
+import { useLook } from "../look";
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { Cancel01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/registry/components/button/button";
@@ -7,7 +8,7 @@ import { Icon } from "@/registry/lib/icons";
 import { api, columnName, type ChartTable, type Conversion, type Edit, type Info, type Range, type Rule, type SavedChart, type SheetInfo, type Summary, type WorkbookApi } from "../api";
 import { show, tall, type Hit, type Kind } from "./chart";
 import { Pick } from "./Pick";
-import { locate, paint, plan, theme } from "./plan";
+import { locate, paint, plan } from "./plan";
 
 /** The one panel to the right of the sheet. */
 export function Panel({ title, onClose, children }: { title: string; onClose(): void; children: ReactNode }) {
@@ -285,10 +286,11 @@ function LiveChart({ file, chart, tables, sheets, version, onEdit, onRemove, onN
   }, [tables, chart, version]);
 
   const height = view ? tall(view.drawn, view.shown.length) : 200;
+  useLook();
   useEffect(() => {
     if (!canvas.current || !view) return;
     setWidth(canvas.current.clientWidth || 296);
-    hits.current = paint(canvas.current, width, height, window.devicePixelRatio || 1, theme(), view);
+    hits.current = paint(canvas.current, width, height, window.devicePixelRatio || 1, "screen", view);
   });
   const copy = () => {
     const target = document.createElement("canvas");

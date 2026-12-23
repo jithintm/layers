@@ -1,3 +1,4 @@
+import { useLook } from "../look";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown01Icon, FilterIcon, MagicWand01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/registry/lib/icons";
@@ -173,12 +174,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     return () => { live = false; };
   }, [want, dataKey, sheet, layout]);
 
-  const [theme, setTheme] = useState(0);
-  useEffect(() => {
-    const observer = new MutationObserver(() => setTheme(t => t + 1));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => observer.disconnect();
-  }, []);
+  const theme = useLook();
 
   useLayoutEffect(() => {
     const here = props.sheetName.toLowerCase();

@@ -61,13 +61,15 @@ Enter commits. Shift+Enter or Option+Enter adds a line inside the cell.
 
 ## Appearance
 
-⌘, opens Settings. Layers follows the light or dark mode of your Mac; choose Light or Dark there to set it for Layers alone. You can also pick the Dusk or Night app icon. It changes in the Dock at once and on the app itself, so it stays after you quit and after updates.
+⌘, opens Settings. Layers follows the light or dark mode of your Mac; choose Light or Dark there to set it for Layers alone. The slider below makes light mode yellower, or dark mode lighter; each remembers its own setting. You can also pick the Dusk or Night app icon. It changes in the Dock at once and on the app itself, so it stays after you quit and after updates.
 
 ## Updates
 
 Once a day, and when you choose Layers, Check for Updates, Layers asks GitHub whether a newer release is out. Only the request itself is sent. Update downloads it and puts it in place while Layers keeps running; only a file signed with the release key is accepted. Restart then opens the new version with the same tabs and unsaved changes; filters and undo history start afresh. The same line appears if you replace the app in Applications yourself.
 
-To publish: raise `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, commit, then push a tag such as `v0.2.0`. GitHub builds, signs and publishes it, using the `TAURI_SIGNING_PRIVATE_KEY` repository secret.
+To publish: raise `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, commit, then push a tag such as `v0.2.0`. GitHub builds, signs and publishes it, using the `TAURI_SIGNING_PRIVATE_KEY` and `LAYERS_CERTIFICATE` repository secrets.
+
+`scripts/build-signed.sh` builds the app signed with its own certificate, so macOS sees each version as the same app and keeps the folder access you allowed. A plain `npx tauri build` works without the certificate, but macOS then asks about each folder again.
 
 ## Charts
 

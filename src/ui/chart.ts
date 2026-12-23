@@ -8,6 +8,15 @@ const THEMES = {
   light: { surface: "#ffffff", text: "#191919", muted: "#666666", grid: "#e6e6e6", other: "#9a9a9a", series: ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"] },
   dark: { surface: "#191919", text: "#efefef", muted: "#9c9c9c", grid: "#333333", other: "#777777", series: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23"] },
 };
+
+/** The app's own colours as they are now; pictures that leave the app stay plain. */
+function onScreen(): typeof THEMES.light {
+  const css = getComputedStyle(document.documentElement);
+  const color = (name: string) => css.getPropertyValue(name).trim();
+  const base = THEMES[document.documentElement.dataset.theme === "dark" ? "dark" : "light"];
+  return { ...base, surface: color("--surface"), text: color("--foreground"), muted: color("--text-secondary"), grid: color("--border") };
+}
+
 export const PIE_SLICES = 6;
 export const BARS = 15;
 const FONT = '-apple-system, "Inter Variable", sans-serif';
@@ -38,8 +47,8 @@ export function ticks(low: number, high: number, count = 5): number[] {
 /** How tall a chart must be to fit a narrow panel. */
 export const tall = (kind: Kind, count: number) => (kind === "pie" ? 48 + 190 + 14 + count * 24 + 16 : kind === "bar" ? 64 + Math.max(2, count) * 26 : 230);
 
-export function draw(ctx: CanvasRenderingContext2D, width: number, height: number, kind: Kind, title: string, data: Slice[], mode: "light" | "dark"): Hit[] {
-  const t = THEMES[mode], hits: Hit[] = [];
+export function draw(ctx: CanvasRenderingContext2D, width: number, height: number, kind: Kind, title: string, data: Slice[], mode: "light" | "screen"): Hit[] {
+  const t = mode === "light" ? THEMES.light : onScreen(), hits: Hit[] = [];
   const font = (size: number, weight = 400) => { ctx.font = `${weight} ${size}px ${FONT}`; };
   ctx.fillStyle = t.surface;
   ctx.fillRect(0, 0, width, height);
