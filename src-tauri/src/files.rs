@@ -16,6 +16,8 @@ pub struct Loaded {
     pub doc: Doc,
     pub warnings: Vec<String>,
     pub save_in_place: bool,
+    /// The bytes themselves, for formats whose unknown parts can be carried along.
+    pub original: Option<Vec<u8>>,
 }
 
 pub fn extension(name: &str) -> String {
@@ -42,19 +44,8 @@ fn open_inner(name: &str, bytes: &[u8]) -> Res<Loaded> {
     match ext.as_str() {
         "csv" | "tsv" | "txt" => open_delimited(name, bytes, &ext),
         "xlsx" | "xlsm" | "xltx" => {
-            let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, &stem(name), "en", "UTC")
-                .map_err(|e| format!("Could not read {name}: {e}"))?;
-            let mut model = Model::from_workbook(workbook, "en")?;
             let mut warnings = scan_xlsx(bytes)?;
-            // Filters are not carried over, so rows one had hidden must not stay hidden.
-            if warnings.iter().any(|w| w == "filters") {
-                for sheet in &mut model.workbook.worksheets {
-                    for row in &mut sheet.rows {
-                        row.hidden = false;
-                    }
-                }
-            }
-            let doc = Doc::new(model);
+            let doc = import_scanned(name, bytes, &warnings)?;
             match uncalculated(bytes, &doc) {
                 Ok(0) => {}
                 Ok(n) => warnings.push(format!("{n} formulas Sheaf can't calculate")),
@@ -65,11 +56,32 @@ fn open_inner(name: &str, bytes: &[u8]) -> Res<Loaded> {
                 doc,
                 warnings,
                 save_in_place,
+                original: Some(bytes.to_vec()),
             })
         }
         "xls" | "xlsb" | "ods" => open_legacy(name, bytes),
         _ => Err(format!("Sheaf can't open .{ext} files.")),
     }
+}
+
+/// Reads a workbook the way opening it does, without the checks for what is lost.
+pub fn import(name: &str, bytes: &[u8]) -> Res<Doc> {
+    import_scanned(name, bytes, &scan_xlsx(bytes)?)
+}
+
+fn import_scanned(name: &str, bytes: &[u8], warnings: &[String]) -> Res<Doc> {
+    let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, &stem(name), "en", "UTC")
+        .map_err(|e| format!("Could not read {name}: {e}"))?;
+    let mut model = Model::from_workbook(workbook, "en")?;
+    // Filters are not shown, so rows one had hidden must not stay hidden.
+    if warnings.iter().any(|w| w == "filters") {
+        for sheet in &mut model.workbook.worksheets {
+            for row in &mut sheet.rows {
+                row.hidden = false;
+            }
+        }
+    }
+    Ok(Doc::new(model))
 }
 
 fn uncalculated(bytes: &[u8], doc: &Doc) -> Res<usize> {
@@ -242,6 +254,7 @@ fn open_delimited(name: &str, bytes: &[u8], ext: &str) -> Res<Loaded> {
         doc: Doc::new(model),
         warnings: Vec::new(),
         save_in_place,
+        original: None,
     })
 }
 
@@ -347,6 +360,7 @@ fn open_legacy(name: &str, bytes: &[u8]) -> Res<Loaded> {
         doc: Doc::new(model),
         warnings,
         save_in_place: false,
+        original: None,
     })
 }
 

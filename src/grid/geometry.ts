@@ -41,6 +41,14 @@ export function visibleRow(l: Layout, row: number, step: number) {
   return r;
 }
 
+/** How much taller an ordinary row is on screen than in the file. Printing and saving keep the real height. */
+const AIR = 3;
+export function roomy(l: Layout): Layout {
+  const heights = { ...l.heights };
+  for (const r in heights) if (heights[r]! > l.defaultHeight - 0.5 && heights[r]! < l.defaultHeight + AIR) heights[r] = l.defaultHeight + AIR;
+  return { ...l, defaultHeight: l.defaultHeight + AIR, heights };
+}
+
 export const axes = (l: Layout) => ({
   x: new Axis(l.defaultWidth, l.widths, MAX_COL),
   y: new Axis(l.defaultHeight, l.heights, MAX_ROW),

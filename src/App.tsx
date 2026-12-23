@@ -6,6 +6,8 @@ import { Icon } from "@/registry/lib/icons";
 import { api, type Info, type QuickFile, type Tab, type TabList } from "./api";
 import { ConfirmDialog, type Question } from "./ui/Dialogs";
 import { QuickOpen } from "./ui/QuickOpen";
+import { UpdateLine, useUpdates } from "./ui/Updates";
+import { useReorder } from "./ui/useReorder";
 import Workbook, { type View, type WorkbookHandle } from "./Workbook";
 
 const win = getCurrentWebviewWindow();
@@ -33,6 +35,8 @@ export default function App() {
   };
   const refresh = () => api.tabs().then(apply, fail);
   const book = () => (handle.current?.tab === state.current.active ? handle.current.book : null);
+
+  const updates = useUpdates(async () => { await book()?.commit(); });
 
   async function show(tab: number): Promise<WorkbookHandle> {
     const current = book();
@@ -90,6 +94,7 @@ export default function App() {
 
   async function menu(id: string) {
     if (question) return;
+    if (id === "checkUpdates" || id === "restart") { setQuick(null); return id === "restart" ? updates.restart() : updates.check(); }
     if (id === "quickOpen") {
       await book()?.commit();
       setQuick(await api.quickFiles());
@@ -110,6 +115,8 @@ export default function App() {
     } else await book()?.menu(id);
   }
 
+  const reorder = useReorder(true, (from, to) => void api.moveTab(tabs[from]!.id, to).then(apply, fail));
+
   const handlers = useRef({ menu, closeWindow });
   handlers.current = { menu, closeWindow };
 
@@ -121,6 +128,11 @@ export default function App() {
         await handle.current?.book.commit();
         handle.current = null;
         setGeneration(g => g + 1);
+        await refresh();
+      })().catch(fail)),
+      win.listen<{ tab: number; note: string }>("changed", e => void (async () => {
+        const { tab, note } = e.payload;
+        if (tab === state.current.active) await book()?.refresh(note);
         await refresh();
       })().catch(fail)),
       getCurrentWebview().onDragDropEvent(e => {
@@ -161,9 +173,9 @@ export default function App() {
             <Icon icon={Add01Icon} size={16} /> New Tab
           </button>
           <ul role="tablist" aria-orientation="vertical">
-            {tabs.map(t => (
-              <li key={t.id} className={t.id === active ? "doc-tab active" : "doc-tab"} onAuxClick={e => { if (e.button === 1) void closeTab(t.id).catch(fail); }}>
-                <button type="button" role="tab" aria-selected={t.id === active} title={t.path ?? t.name} onClick={() => void show(t.id).catch(fail)}>
+            {tabs.map((t, i) => (
+              <li key={t.id} {...reorder.handlers(i)} style={reorder.style(i)} className={t.id === active ? "doc-tab active" : "doc-tab"} onAuxClick={e => { if (e.button === 1) void closeTab(t.id).catch(fail); }}>
+                <button type="button" role="tab" aria-selected={t.id === active} title={t.path ?? t.name} onClick={() => { if (!reorder.dragged()) void show(t.id).catch(fail); }}>
                   <Icon icon={Table01Icon} size={16} />
                   <span>{t.name}</span>
                   {t.dirty && <i aria-label="Edited" />}
@@ -175,12 +187,13 @@ export default function App() {
             ))}
           </ul>
           <div className="drag-rest" data-tauri-drag-region />
+          <UpdateLine updates={updates} />
           {error && <p className="error" role="alert">{error}</p>}
         </nav>
       )}
       {current && (
         <Workbook
-          key={`${active}:${generation}`} tab={active} view={views.current.get(active)}
+          key={`${active}:${generation}`} notice={sidebar ? null : <UpdateLine updates={updates} />} tab={active} view={views.current.get(active)}
           onView={view => views.current.set(active, view)}
           onInfo={onInfo(active)}
           onReady={workbook => {
@@ -190,7 +203,7 @@ export default function App() {
         />
       )}
       <ConfirmDialog question={question} />
-      <QuickOpen files={quick} onClose={() => setQuick(null)} onOpen={file => void (file.sheet ? book()?.openFile(file.path) : api.openExternal(file.path).catch(fail))} />
+      <QuickOpen files={quick} onAction={id => void menu(id).catch(fail)} onClose={() => setQuick(null)} onOpen={file => void (file.sheet ? book()?.openFile(file.path) : api.openExternal(file.path).catch(fail))} />
     </div>
   );
 }

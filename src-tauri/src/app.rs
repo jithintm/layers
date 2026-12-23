@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -10,13 +10,27 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::doc::{Doc, Edit, Range, Res};
+use crate::extras::{Choice, Extras};
 use crate::files::{self, Loaded};
 use crate::onedrive::{Client, Endpoints, Item, Keychain, Target};
-use crate::quick;
+use crate::recovery::{Entry, Head, Last, Store};
+use crate::tools::Matches;
+use crate::{preserve, query, quick};
+
+#[path = "agent.rs"]
+pub mod agent;
 
 struct Remote {
     id: String,
     etag: String,
+}
+
+/// Nothing when the file has none, or when they can't be read: they still stay in the file.
+fn extras(original: Option<&[u8]>, warnings: &[String]) -> Option<Extras> {
+    if !warnings.iter().any(|w| w == "comments" || w == "data validation") {
+        return None;
+    }
+    Extras::read(original?).ok().filter(|e| !e.is_empty())
 }
 
 struct Session {
@@ -27,6 +41,22 @@ struct Session {
     warnings: Vec<String>,
     save_in_place: bool,
     stamp: Option<Stamp>,
+    /// The file as it was opened. Saving changes only the edited parts of it.
+    original: Option<Arc<Vec<u8>>>,
+    /// Comments and dropdown lists in it, which the engine does not hold.
+    extras: Option<Extras>,
+    /// Why the last save could not do that.
+    refused: Option<String>,
+    /// Brought back after Sheaf stopped without saving, and not yet answered.
+    recovered: bool,
+    /// The charts next to the sheet. Sheaf keeps them; they are not in the file.
+    charts: Value,
+    /// The last revision looked at, and the last one copied, for recovery.
+    copied: (u64, u64),
+    /// The user has a cell open for typing.
+    editing: bool,
+    /// The revision an agent's last change produced, and how many of its changes are on top.
+    agent: (u64, u32),
 }
 
 type Stamp = (SystemTime, u64);
@@ -46,6 +76,14 @@ impl Session {
             warnings: Vec::new(),
             save_in_place: true,
             stamp: None,
+            original: None,
+            extras: None,
+            refused: None,
+            recovered: false,
+            charts: Value::Null,
+            copied: (0, 0),
+            editing: false,
+            agent: (0, 0),
         })
     }
 
@@ -55,6 +93,7 @@ impl Session {
         path: Option<PathBuf>,
         remote: Option<Remote>,
     ) -> Session {
+        let extras = extras(loaded.original.as_deref(), &loaded.warnings);
         Session {
             stamp: path.as_deref().and_then(stamp),
             doc: loaded.doc,
@@ -63,6 +102,36 @@ impl Session {
             remote,
             warnings: loaded.warnings,
             save_in_place: loaded.save_in_place,
+            extras,
+            original: loaded.original.map(Arc::new),
+            refused: None,
+            recovered: false,
+            charts: Value::Null,
+            copied: (0, 0),
+            editing: false,
+            agent: (0, 0),
+        }
+    }
+
+    /// The shape of a sheet, with its comments and the cells that have a list.
+    fn layout(&self, sheet: u32) -> Res<Value> {
+        let mut layout = self.doc.layout(sheet)?;
+        let (comments, lists) = match &self.extras {
+            // The sheet matters more: it must show even if these cannot be placed.
+            Some(extras) => extras
+                .view(&self.doc, sheet)
+                .unwrap_or_else(|_| (json!([]), json!([]))),
+            None => (json!([]), json!([])),
+        };
+        layout["comments"] = comments;
+        layout["lists"] = lists;
+        Ok(layout)
+    }
+
+    fn choices(&self, sheet: u32, r: i32, c: i32) -> Res<Vec<Choice>> {
+        match &self.extras {
+            Some(extras) => extras.choices(&self.doc, sheet, r, c),
+            None => Ok(Vec::new()),
         }
     }
 
@@ -85,16 +154,98 @@ impl Session {
             "canUndo": self.doc.can_undo(),
             "canRedo": self.doc.can_redo(),
             "sheets": self.doc.sheets(),
-            "warnings": self.warnings,
-            "saveInPlace": self.save_in_place,
+            "warnings": self.losses(),
+            "notes": self.warnings.iter().filter(|w| w.contains("can't calculate")).collect::<Vec<_>>(),
+            "saveInPlace": self.save_in_place || self.keeps(),
+            "recovered": self.recovered,
         })
     }
 
-    fn saved(&mut self, name: String, revision: u64) {
+    /// Whether saving is expected to keep everything in the original file.
+    fn keeps(&self) -> bool {
+        self.original.is_some() && self.refused.is_none()
+    }
+
+    /// What saving over the original would remove.
+    fn losses(&self) -> &[String] {
+        if self.keeps() {
+            &[]
+        } else {
+            &self.warnings
+        }
+    }
+
+    /// The bytes to save under `name`, and whether everything in the original is still there.
+    fn render(&mut self, name: &str, sheet: u32) -> Res<(Vec<u8>, bool)> {
+        if let Some(original) = &self.original {
+            if files::extension(name) == files::extension(&self.name) {
+                match preserve::save(original, &self.name, &self.doc) {
+                    Ok(bytes) => {
+                        self.refused = None;
+                        return Ok((bytes, true));
+                    }
+                    Err(reason) => self.refused = Some(reason),
+                }
+            }
+        }
+        Ok((files::to_bytes(&self.doc, name, sheet)?, false))
+    }
+
+    fn saved(&mut self, name: String, revision: u64, kept: bool) {
         self.name = name;
         self.doc.saved_revision = revision;
-        self.warnings.clear();
-        self.save_in_place = true;
+        self.recovered = false;
+        if !kept {
+            self.warnings.clear();
+            self.save_in_place = true;
+            self.original = None;
+            self.extras = None;
+            self.refused = None;
+        }
+    }
+
+    /// A workbook opened from OneDrive has no file here to open again.
+    fn only_remote(&self) -> bool {
+        self.path.is_none() && self.remote.is_some()
+    }
+
+    fn head(&self) -> Head {
+        Head {
+            name: self.name.clone(),
+            path: self.path.clone(),
+            remote: self.remote.as_ref().map(|r| (r.id.clone(), r.etag.clone())),
+            stamp: self
+                .stamp
+                .and_then(|(t, n)| Some((t.duration_since(SystemTime::UNIX_EPOCH).ok()?, n))),
+            warnings: self.warnings.clone(),
+            save_in_place: self.save_in_place,
+            log: self.doc.log(),
+            charts: self.charts.clone(),
+            original: self.original.is_some(),
+            rescued: self.recovered,
+            clean: !self.doc.dirty(),
+        }
+    }
+
+    fn recover(head: Head, doc: Doc, original: Option<Vec<u8>>) -> Session {
+        let extras = extras(original.as_deref(), &head.warnings);
+        Session {
+            extras,
+            doc,
+            name: head.name,
+            path: head.path,
+            remote: head.remote.map(|(id, etag)| Remote { id, etag }),
+            warnings: head.warnings,
+            save_in_place: head.save_in_place,
+            stamp: head.stamp.map(|(t, n)| (SystemTime::UNIX_EPOCH + t, n)),
+            original: original.map(Arc::new),
+            refused: None,
+            recovered: true,
+            charts: head.charts,
+            copied: (0, 0),
+            editing: false,
+            agent: (0, 0),
+        }
     }
 
     fn is_export(&self, name: &str) -> bool {
@@ -108,6 +259,8 @@ struct Tabs {
     order: Vec<u32>,
     active: u32,
     next: u32,
+    /// Copies from an earlier run, and the tabs they were opened in.
+    left: Vec<(String, u32)>,
 }
 
 impl Tabs {
@@ -200,12 +353,22 @@ impl Tabs {
                 "{name} changed on disk after you opened it. Use Save As to choose where your version goes."
             ));
         }
-        if !s.save_in_place && (same || !chosen) && !replace {
-            return Ok(json!({ "status": "lossy" }));
-        }
         let s = self.sessions.get_mut(&tab).ok_or("That tab is closed.")?;
         let revision = s.doc.revision;
-        let bytes = files::to_bytes(&s.doc, &name, sheet)?;
+        let over = same || !chosen;
+        // A format Sheaf cannot write has to go somewhere else.
+        if over && !s.keeps() && !s.save_in_place && !replace {
+            return Ok(json!({ "status": "lossy", "info": s.info() }));
+        }
+        let (bytes, kept) = s.render(&name, sheet)?;
+        if over && !kept && !s.save_in_place && !replace {
+            return Ok(json!({ "status": "lossy", "reason": s.refused, "info": s.info() }));
+        }
+        let lost = if kept || files::extension(&name) != "xlsx" {
+            Vec::new()
+        } else {
+            s.warnings.clone()
+        };
         files::write_atomic(&target, &bytes)?;
         if s.is_export(&name) {
             return Ok(json!({ "status": "exported", "info": s.info() }));
@@ -214,8 +377,118 @@ impl Tabs {
         s.stamp = stamp(&path);
         s.path = Some(path);
         s.remote = None;
-        s.saved(name, revision);
-        Ok(json!({ "status": "saved", "info": s.info() }))
+        s.saved(name, revision, kept);
+        Ok(json!({ "status": "saved", "info": s.info(), "lost": lost }))
+    }
+
+    /// Opens the tabs of the last run, with unsaved work where there is a copy of it.
+    fn restore(&mut self, store: &Store) {
+        let last = store.last();
+        let restarted = last.restart;
+        let mut orphans = store.orphans();
+        let given = (!self.order.is_empty()).then_some((self.order.clone(), self.active));
+        self.order.clear();
+        let mut active = 0;
+        let entries = last.tabs.into_iter().enumerate();
+        for (i, entry) in entries {
+            let copy = entry.copy.filter(|c| orphans.contains(c));
+            let id = match (copy, entry.path) {
+                (Some(copy), path) => {
+                    orphans.retain(|o| *o != copy);
+                    self.recover(store, &copy, restarted)
+                        .or_else(|| self.open_file(None, &path?).ok())
+                }
+                // A file already asked for keeps its tab.
+                (None, Some(path)) if path.exists() => {
+                    let open = self.sessions.values().any(|s| s.path.as_ref() == Some(&path));
+                    (!open).then(|| self.open_file(None, &path).ok()).flatten()
+                }
+                _ => None,
+            };
+            if i == last.active {
+                active = id.unwrap_or(0);
+            }
+        }
+        for copy in orphans {
+            self.recover(store, &copy, false);
+        }
+        match given {
+            Some((order, front)) => {
+                self.order.retain(|id| !order.contains(id));
+                self.order.extend(order);
+                self.active = front;
+            }
+            None if self.order.contains(&active) => self.active = active,
+            None => {}
+        }
+    }
+
+    fn recover(&mut self, store: &Store, copy: &str, restarted: bool) -> Option<u32> {
+        match store.read(copy) {
+            Ok((head, doc, original)) => {
+                let rescued = !restarted || head.rescued;
+                let clean = head.clean;
+                let mut session = Session::recover(head, doc, original);
+                session.recovered = rescued && !clean;
+                if clean {
+                    session.doc.saved_revision = session.doc.revision;
+                }
+                let id = self.push(session);
+                // The next copy goes under this run's name; this one stays until it is there.
+                self.left.push((copy.to_string(), id));
+                Some(id)
+            }
+            Err(e) => {
+                eprintln!("Could not recover {copy}: {e}");
+                None
+            }
+        }
+    }
+
+    fn discard(&mut self, tab: u32) -> Res<u32> {
+        let s = self.sessions.get(&tab).ok_or("That tab is closed.")?;
+        let session = match &s.path {
+            Some(path) => {
+                let bytes = fs::read(path)
+                    .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+                let mut fresh = Session::from(
+                    files::open_bytes(&s.name, &bytes)?,
+                    s.name.clone(),
+                    Some(path.clone()),
+                    None,
+                );
+                fresh.charts = s.charts.clone();
+                fresh
+            }
+            None => Session::blank()?,
+        };
+        Ok(self.replace(tab, session))
+    }
+
+    fn move_tab(&mut self, tab: u32, to: usize) {
+        if let Some(from) = self.order.iter().position(|id| *id == tab) {
+            self.order.remove(from);
+            self.order.insert(to.min(self.order.len()), tab);
+        }
+    }
+
+    fn last(&self, store: &Store, copies: bool) -> Last {
+        let mut last = Last::default();
+        for id in &self.order {
+            let Some(s) = self.sessions.get(id) else {
+                continue;
+            };
+            let copy = (copies && (s.doc.dirty() || s.only_remote())).then(|| store.file(*id));
+            if s.path.is_none() && copy.is_none() {
+                continue;
+            }
+            if *id == self.active {
+                last.active = last.tabs.len();
+            }
+            let path = s.path.clone();
+            last.tabs.push(Entry { path, copy });
+        }
+        last
     }
 
     fn close(&mut self, tab: u32) {
@@ -249,6 +522,199 @@ impl Tabs {
 #[derive(Default)]
 pub struct App {
     tabs: Mutex<Tabs>,
+    store: std::sync::OnceLock<Option<Store>>,
+    /// Held while copies are written, so an older one never lands on a newer one.
+    copying: Mutex<()>,
+    restarting: std::sync::atomic::AtomicBool,
+}
+
+/// Writes down every tab and all unsaved work, for the Sheaf that opens next.
+fn keep_all(app: &App, store: &Store) -> Res<()> {
+    let _copying = lock(&app.copying);
+    let mut tabs = lock(&app.tabs);
+    for id in &tabs.order {
+        if let Some(s) = tabs.sessions.get(id).filter(|s| s.doc.dirty() || s.only_remote()) {
+            let original = s.original.as_deref();
+            store.write(*id, &s.head(), &s.doc.model.to_bytes(), original)?;
+        }
+    }
+    let mut last = tabs.last(store, true);
+    last.restart = true;
+    store.set_last(&last)?;
+    // Copies from an earlier run are replaced by the ones just written.
+    for (copy, _) in std::mem::take(&mut tabs.left) {
+        store.remove(&copy);
+    }
+    for (id, s) in &tabs.sessions {
+        if !s.doc.dirty() && !s.only_remote() {
+            store.remove(&store.file(*id));
+        }
+    }
+    Ok(())
+}
+
+/// Ends Sheaf and opens it again, as the version now installed, with the same tabs and unsaved work.
+#[tauri::command]
+pub fn restart(handle: AppHandle, app: State<App>) -> Res<()> {
+    let restarting = |on| {
+        app.restarting
+            .store(on, std::sync::atomic::Ordering::SeqCst)
+    };
+    restarting(true);
+    let kept = match app.store.get() {
+        Some(Some(store)) => keep_all(&app, store),
+        _ if lock(&app.tabs).sessions.values().any(|s| s.doc.dirty()) => {
+            Err("another copy of Sheaf is open".into())
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = kept {
+        restarting(false);
+        return Err(format!(
+            "Not restarted: unsaved work could not be kept ({e}). Save it, then try again."
+        ));
+    }
+    handle.exit(0);
+    Ok(())
+}
+
+/// Copies unsaved work that has settled since the last look, and drops copies no longer needed.
+fn copy_unsaved(app: &App, store: &Store, last: &mut Last) {
+    let _copying = lock(&app.copying);
+    if app.restarting.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let mut work = Vec::new();
+    let mut drop = Vec::new();
+    let now = {
+        let mut tabs = lock(&app.tabs);
+        let left = std::mem::take(&mut tabs.left);
+        for id in tabs.order.clone() {
+            let Some(s) = tabs.sessions.get_mut(&id) else {
+                continue;
+            };
+            let revision = s.doc.revision;
+            if !s.doc.dirty() {
+                if s.copied.1 != 0 {
+                    drop.push(store.file(id));
+                    s.copied = (0, 0);
+                }
+            } else if s.copied.1 != revision && s.copied.0 == revision {
+                s.copied.1 = revision;
+                work.push((id, s.head(), s.doc.model.to_bytes(), s.original.clone()));
+            }
+            s.copied.0 = revision;
+        }
+        // An old copy goes once its tab has a new one, is saved or is closed.
+        for (copy, id) in left {
+            let waiting = tabs
+                .sessions
+                .get(&id)
+                .is_some_and(|s| s.doc.dirty() && s.copied.1 == 0);
+            if waiting {
+                tabs.left.push((copy, id));
+            } else {
+                drop.push(copy);
+            }
+        }
+        tabs.last(store, true)
+    };
+    let mut failed = false;
+    for (id, head, model, original) in work {
+        if let Err(e) = store.write(id, &head, &model, original.as_deref()) {
+            eprintln!("Could not keep a recovery copy: {e}");
+            failed = true;
+            if let Some(s) = lock(&app.tabs).sessions.get_mut(&id) {
+                s.copied.1 = 0;
+            }
+        }
+    }
+    if now != *last && store.set_last(&now).is_ok() {
+        *last = now;
+    }
+    if !failed {
+        for copy in drop {
+            store.remove(&copy);
+        }
+    }
+}
+
+/// Opens the last run's tabs and starts keeping copies. Does it once.
+fn begin(handle: &AppHandle) {
+    let app = handle.state::<App>();
+    app.store.get_or_init(|| {
+        let dir = handle.path().app_data_dir().ok()?.join("Recovery");
+        let store = Store::open(dir)?;
+        lock(&app.tabs).restore(&store);
+        let mut tabs = lock(&app.tabs);
+        for s in tabs.sessions.values_mut() {
+            if let (Some(path), true) = (&s.path, s.charts.is_null()) {
+                s.charts = saved_charts(handle).remove(&path.to_string_lossy().into_owned()).unwrap_or_default();
+            }
+        }
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            let mut last = Last::default();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let app = handle.state::<App>();
+                if let Some(Some(store)) = app.store.get() {
+                    copy_unsaved(&app, store, &mut last);
+                }
+            }
+        });
+        Some(store)
+    });
+}
+
+/// On a normal quit everything was saved or given up on purpose, so no copies stay behind.
+pub fn end(app: &AppHandle) {
+    let app = app.state::<App>();
+    if app.restarting.load(std::sync::atomic::Ordering::SeqCst) {
+        crate::recovery::release();
+        agent::release();
+        return crate::update::reopen();
+    }
+    let Some(Some(store)) = app.store.get() else {
+        return;
+    };
+    let tabs = lock(&app.tabs);
+    let _ = store.set_last(&tabs.last(store, false));
+    for id in 0..=tabs.next {
+        store.remove(&store.file(id));
+    }
+    for (copy, _) in &tabs.left {
+        store.remove(copy);
+    }
+}
+
+fn charts_path(app: &AppHandle) -> Res<PathBuf> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join("charts.json"))
+}
+
+fn saved_charts(app: &AppHandle) -> serde_json::Map<String, Value> {
+    charts_path(app)
+        .ok()
+        .and_then(|p| fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn store_charts(app: &AppHandle, path: &Path, charts: &Value) -> Res<()> {
+    let mut all = saved_charts(app);
+    let key = path.to_string_lossy().into_owned();
+    if charts.as_array().is_none_or(Vec::is_empty) {
+        if all.remove(&key).is_none() {
+            return Ok(());
+        }
+    } else {
+        all.insert(key, charts.clone());
+    }
+    let file = charts_path(app)?;
+    fs::create_dir_all(file.parent().ok_or("Invalid path")?).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
+    files::write_atomic(&file, &bytes)
 }
 
 pub struct Cloud(Mutex<Client>);
@@ -278,6 +744,8 @@ fn with<T>(app: &App, tab: u32, f: impl FnOnce(&mut Session) -> Res<T>) -> Res<T
 struct Settings {
     client_id: String,
     recent: Vec<PathBuf>,
+    /// Lets agents such as Claude Code in. Off unless the user turns it on.
+    agents: bool,
 }
 
 fn settings_path(app: &AppHandle) -> Res<PathBuf> {
@@ -333,13 +801,20 @@ pub fn open_path(app: &AppHandle, preferred: Option<u32>, path: &Path) -> Res<()
     let id = lock(&app.state::<App>().tabs).open_file(preferred, path)?;
     if let Ok(path) = fs::canonicalize(path) {
         remember(app, &path);
+        let charts = saved_charts(app).remove(&path.to_string_lossy().into_owned());
+        if let Some(s) = lock(&app.state::<App>().tabs).sessions.get_mut(&id) {
+            if s.charts.is_null() {
+                s.charts = charts.unwrap_or_default();
+            }
+        }
     }
     activate(app, id);
     Ok(())
 }
 
-#[tauri::command]
-pub fn tabs(app: State<App>) -> Res<Value> {
+#[tauri::command(async)]
+pub fn tabs(handle: AppHandle, app: State<App>) -> Res<Value> {
+    begin(&handle);
     let mut tabs = lock(&app.tabs);
     if tabs.order.is_empty() {
         tabs.push(Session::blank()?);
@@ -365,6 +840,59 @@ pub fn close_tab(app: State<App>, tab: u32) -> Value {
 }
 
 #[tauri::command]
+pub fn move_tab(app: State<App>, tab: u32, to: usize) -> Value {
+    let mut tabs = lock(&app.tabs);
+    tabs.move_tab(tab, to);
+    tabs.list()
+}
+
+/// The user keeps what was recovered. It stays unsaved until they save it.
+#[tauri::command]
+pub fn keep_recovered(app: State<App>, tab: u32) -> Res<Value> {
+    with(&app, tab, |s| {
+        s.recovered = false;
+        Ok(s.info())
+    })
+}
+
+/// Goes back to the file on disk, or to an empty workbook if there is none.
+#[tauri::command(async)]
+pub fn discard_recovered(handle: AppHandle, app: State<App>, tab: u32) -> Res<()> {
+    let id = lock(&app.tabs).discard(tab)?;
+    activate(&handle, id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn charts(app: State<App>, tab: u32) -> Res<Value> {
+    with(&app, tab, |s| Ok(s.charts.clone()))
+}
+
+#[tauri::command]
+pub fn set_charts(handle: AppHandle, app: State<App>, tab: u32, charts: Value) -> Res<()> {
+    let path = with(&app, tab, |s| {
+        s.charts = charts.clone();
+        Ok(s.path.clone())
+    })?;
+    match path {
+        Some(path) => store_charts(&handle, &path, &charts),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+pub fn print(window: tauri::WebviewWindow) -> Res<()> {
+    window.print().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_editing(app: State<App>, tab: u32, editing: bool) {
+    if let Some(s) = lock(&app.tabs).sessions.get_mut(&tab) {
+        s.editing = editing;
+    }
+}
+
+#[tauri::command]
 pub fn info(tab: u32, app: State<App>) -> Res<Value> {
     with(&app, tab, |s| Ok(s.info()))
 }
@@ -376,7 +904,22 @@ pub fn cells(tab: u32, app: State<App>, range: Range) -> Res<Value> {
 
 #[tauri::command]
 pub fn layout(tab: u32, app: State<App>, sheet: u32) -> Res<Value> {
-    with(&app, tab, |s| s.doc.layout(sheet))
+    with(&app, tab, |s| s.layout(sheet))
+}
+
+#[tauri::command]
+pub fn choices(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<Vec<Choice>> {
+    with(&app, tab, |s| s.choices(sheet, r, c))
+}
+
+/// Read here because a web page asking for the clipboard makes macOS show a prompt.
+#[tauri::command]
+pub fn clipboard_text() -> Res<String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    match clipboard.get_text() {
+        Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+        other => other.map_err(|e| e.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -394,6 +937,149 @@ pub fn region(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<(i32
     with(&app, tab, |s| s.doc.region(sheet, r, c))
 }
 
+#[tauri::command(async)]
+pub fn chart_tables(tab: u32, app: State<App>) -> Res<Vec<query::Table>> {
+    with(&app, tab, |s| query::tables(&s.doc))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chart {
+    tables: Vec<(Range, String)>,
+    /// A column, or nothing to group by table.
+    group_by: Option<String>,
+    period: Option<String>,
+    op: String,
+    column: Option<String>,
+}
+
+/// One row per group for a chart. Rows hidden by a filter are left out.
+#[tauri::command(async)]
+pub fn chart_data(tab: u32, app: State<App>, chart: Chart) -> Res<Value> {
+    with(&app, tab, |s| chart_rows(&s.doc, chart))
+}
+
+fn chart_rows(doc: &Doc, chart: Chart) -> Res<Value> {
+    let group = chart.group_by.unwrap_or(query::TABLE_NAME.into());
+    let label = match &chart.column {
+        Some(name) => format!("{}({name})", chart.op),
+        None => "count".into(),
+    };
+    let sources: Vec<query::Source> = chart
+        .tables
+        .into_iter()
+        .map(|(range, name)| query::Source { range, name })
+        .collect();
+    let found = query::aggregate(
+        doc,
+        &sources,
+        &query::Query {
+            group_by: vec![group.clone()],
+            measures: vec![query::Measure {
+                op: chart.op,
+                column: chart.column,
+            }],
+            conditions: Vec::new(),
+            limit: 5_000,
+            period: chart.period,
+            visible_only: true,
+        },
+    )?;
+    let rows: Vec<Value> = found["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| json!({ "label": row[&group], "value": row[&label] }))
+        .collect();
+    let hidden = sources
+        .iter()
+        .any(|s| doc.has_hidden(s.range.sheet, s.range.r0, s.range.r1));
+    Ok(json!({
+        "rows": rows,
+        "groups": found["groups"],
+        "matched": found["rowsMatched"],
+        "skipped": found["nonNumericCellsSkipped"][&label].as_u64().unwrap_or(0),
+        "hidden": hidden,
+    }))
+}
+
+/// Puts a summary on a new sheet and returns the sheet's name.
+#[tauri::command(async)]
+pub fn add_summary(tab: u32, app: State<App>, rows: Vec<Vec<Value>>) -> Res<String> {
+    with(&app, tab, |s| summary_sheet(&mut s.doc, rows))
+}
+
+fn summary_sheet(doc: &mut Doc, rows: Vec<Vec<Value>>) -> Res<String> {
+    let taken: Vec<String> = doc
+        .sheets()
+        .into_iter()
+        .map(|k| k.name.to_lowercase())
+        .collect();
+    let name = std::iter::once("Summary".to_string())
+        .chain((2..).map(|n| format!("Summary {n}")))
+        .find(|n| !taken.contains(&n.to_lowercase()))
+        .unwrap_or_default();
+    let rows: Vec<Vec<String>> = rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|value| match value {
+                    // Kept as text, so "2026-01" does not turn into a date.
+                    Value::String(text)
+                        if text.starts_with(['=', '+', '-', '@', '\''])
+                            || text.contains(|ch: char| ch.is_ascii_digit())
+                            || matches!(text.to_lowercase().as_str(), "true" | "false") =>
+                    {
+                        format!("'{text}")
+                    }
+                    Value::String(text) => text,
+                    Value::Number(n) => n.to_string(),
+                    _ => String::new(),
+                })
+                .collect()
+        })
+        .collect();
+    doc.add_table(&name, &rows)?;
+    Ok(name)
+}
+
+fn png(data: &str) -> Res<Vec<u8>> {
+    use base64::Engine;
+    let body = data
+        .strip_prefix("data:image/png;base64,")
+        .ok_or("That is not a PNG image.")?;
+    base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn copy_image(data: String) -> Res<()> {
+    let bytes = png(&data)?;
+    let image = tauri::image::Image::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    arboard::Clipboard::new()
+        .and_then(|mut c| {
+            c.set_image(arboard::ImageData {
+                width: image.width() as usize,
+                height: image.height() as usize,
+                bytes: image.rgba().into(),
+            })
+        })
+        .map_err(|e| format!("Clipboard: {e}"))
+}
+
+#[tauri::command]
+pub fn copy_text(text: String) -> Res<()> {
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set_text(text))
+        .map_err(|e| format!("Clipboard: {e}"))
+}
+
+#[tauri::command(async)]
+pub fn save_image(path: PathBuf, data: String) -> Res<()> {
+    files::write_atomic(&path, &png(&data)?)
+}
+
 #[tauri::command]
 pub fn filter_values(
     tab: u32,
@@ -404,23 +1090,77 @@ pub fn filter_values(
     with(&app, tab, |s| s.doc.filter_values(sheet, col))
 }
 
+#[tauri::command(async)]
+pub fn find_all(tab: u32, app: State<App>, query: String, sheet: Option<u32>) -> Res<Matches> {
+    with(&app, tab, |s| s.doc.find_all(&query, sheet))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replacement {
+    query: String,
+    with: String,
+    sheet: Option<u32>,
+    cell: Option<(u32, i32, i32)>,
+}
+
+#[tauri::command(async)]
+pub fn replace(tab: u32, app: State<App>, replacement: Replacement) -> Res<Value> {
+    with(&app, tab, |s| {
+        let k = replacement;
+        let changed = s.doc.replace(&k.query, &k.with, k.sheet, k.cell)?;
+        Ok(json!({ "changed": changed, "info": s.info() }))
+    })
+}
+
 #[tauri::command]
-pub fn find(
+pub fn edge(
     tab: u32,
     app: State<App>,
     sheet: u32,
-    query: String,
-    after: (i32, i32),
-) -> Res<Option<(i32, i32)>> {
-    with(&app, tab, |s| s.doc.find(sheet, &query, after))
+    r: i32,
+    c: i32,
+    dr: i32,
+    dc: i32,
+) -> Res<(i32, i32)> {
+    with(&app, tab, |s| s.doc.edge(sheet, r, c, dr, dc))
+}
+
+#[tauri::command]
+pub fn place(tab: u32, app: State<App>, sheet: u32, text: String) -> Res<Range> {
+    with(&app, tab, |s| s.doc.place(sheet, &text))
+}
+
+#[tauri::command]
+pub fn auto_sum(tab: u32, app: State<App>, range: Range) -> Res<Vec<(u32, i32, i32, String)>> {
+    with(&app, tab, |s| s.doc.auto_sum(range))
+}
+
+#[tauri::command(async)]
+pub fn column_summary(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<Value> {
+    with(&app, tab, |s| s.doc.column_summary(sheet, r, c))
+}
+
+#[tauri::command(async)]
+pub fn convertible(tab: u32, app: State<App>, sheet: u32) -> Res<Vec<Value>> {
+    with(&app, tab, |s| s.doc.convertible(sheet))
+}
+
+#[tauri::command(async)]
+pub fn conversion(tab: u32, app: State<App>, range: Range, order: Option<String>) -> Res<Value> {
+    with(&app, tab, |s| {
+        Ok(s.doc.conversion(range, order.as_deref())?.view())
+    })
+}
+
+#[tauri::command]
+pub fn rules(tab: u32, app: State<App>, sheet: u32) -> Res<Value> {
+    with(&app, tab, |s| s.doc.rules(sheet))
 }
 
 #[tauri::command]
 pub fn copy(tab: u32, app: State<App>, range: Range, cut: bool) -> Res<()> {
-    let text = with(&app, tab, |s| s.doc.copy(range, cut))?;
-    arboard::Clipboard::new()
-        .and_then(|mut c| c.set_text(text))
-        .map_err(|e| format!("Clipboard: {e}"))
+    copy_text(with(&app, tab, |s| s.doc.copy(range, cut))?)
 }
 
 #[tauri::command(async)]
@@ -449,6 +1189,8 @@ pub fn save(
     if result["status"] == "saved" {
         if let Some(path) = result["info"]["path"].as_str() {
             remember(&handle, Path::new(path));
+            let charts = with(&app, tab, |s| Ok(s.charts.clone()))?;
+            store_charts(&handle, Path::new(path), &charts)?;
         }
     }
     Ok(result)
@@ -609,20 +1351,23 @@ pub async fn onedrive_save(
 ) -> Res<Value> {
     cloud(app, move |app, client, id| {
         let state = app.state::<App>();
-        let (bytes, name, existing, revision, export) = {
-            let tabs = lock(&state.tabs);
-            let s = tabs.sessions.get(&tab).ok_or("No document")?;
+        let (bytes, name, existing, revision, export, kept) = {
+            let mut tabs = lock(&state.tabs);
+            let s = tabs.sessions.get_mut(&tab).ok_or("No document")?;
             let existing = match (&name, &s.remote) {
                 (None, Some(r)) => Some((r.id.clone(), r.etag.clone())),
                 _ => None,
             };
-            if existing.is_some() && !s.save_in_place && !replace {
-                return Ok(json!({ "status": "lossy" }));
+            if existing.is_some() && !s.keeps() && !s.save_in_place && !replace {
+                return Ok(json!({ "status": "lossy", "info": s.info() }));
             }
             let name = name.clone().unwrap_or_else(|| s.name.clone());
-            let bytes = files::to_bytes(&s.doc, &name, sheet)?;
+            let (bytes, kept) = s.render(&name, sheet)?;
+            if existing.is_some() && !kept && !s.save_in_place && !replace {
+                return Ok(json!({ "status": "lossy", "reason": s.refused, "info": s.info() }));
+            }
             let export = s.is_export(&name);
-            (bytes, name, existing, s.doc.revision, export)
+            (bytes, name, existing, s.doc.revision, export, kept)
         };
         let target = match &existing {
             Some((id, etag)) => Target::Existing { id, etag },
@@ -642,7 +1387,7 @@ pub async fn onedrive_save(
             etag: item.etag,
         });
         s.path = None;
-        s.saved(item.name, revision);
+        s.saved(item.name, revision, kept);
         Ok(json!({ "status": "saved", "info": s.info() }))
     })
     .await

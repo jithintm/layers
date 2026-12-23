@@ -178,3 +178,14 @@ pub fn save_to_icalc(model: &Model, file_name: &str) -> Result<(), XlsxError> {
 
     Ok(())
 }
+
+/// The conditional formatting of a sheet as the file spells it: its `<conditionalFormatting>`
+/// elements, and the `<extLst>` that goes with them.
+pub fn conditional_formatting_xml(sheet: &ironcalc_base::types::Worksheet) -> (String, String) {
+    conditional_formatting::get_conditional_formatting_xml(&sheet.conditional_formatting)
+}
+
+/// One differential format as a `<dxf>` element.
+pub fn dxf_xml(dxf: &ironcalc_base::types::Dxf) -> String {
+    dxfs_styles::get_dxf_xml(dxf)
+}

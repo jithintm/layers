@@ -1,14 +1,19 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown01Icon, FilterIcon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, FilterIcon, MagicWand01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/registry/lib/icons";
-import { cellName, columnName, type Cell, type Edit, type Layout, type WorkbookApi } from "../api";
+import { cellName, columnName, type Cell, type Convertible, type Edit, type Layout, type WorkbookApi } from "../api";
 import { draw, screenX, screenY, visible, type Box, type Scene } from "./draw";
-import { axes, HEAD_H, HEAD_W, MAX_COL, MAX_ROW, visibleRow } from "./geometry";
+import { referenceColor, references } from "../formula";
+import { CommentCard, type Spot } from "../ui/ListPopup";
+import { axes, HEAD_H, HEAD_W, MAX_COL, MAX_ROW, roomy, visibleRow } from "./geometry";
 
 export interface Selection { r: number; c: number; er: number; ec: number }
-export interface Editing { r: number; c: number; value: string; mode: "enter" | "edit"; from: "cell" | "bar" }
+export interface Editing { sheet: number; r: number; c: number; value: string; mode: "enter" | "edit"; from: "cell" | "bar" }
 
-export interface GridHandle { focus(): void; point(): void }
+export interface GridHandle { focus(): void; point(): void; field(): HTMLTextAreaElement; reveal(r: number, c: number): void; spot(r: number, c: number): Spot }
+
+export const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const NONE = new Set<string>();
 
 interface Props {
   api: WorkbookApi;
@@ -17,11 +22,24 @@ interface Props {
   dataKey: string;
   selection: Selection;
   editing: Editing | null;
+  /** The name of the sheet the formula being typed is on, and of this one. */
+  sheetName: string;
+  zoom: number;
+  marks?: Set<string>;
+  mark?: string | null;
+  hints: Convertible[];
+  onHint(hint: Convertible): void;
+  onColumn(col: number): void;
+  onZoom(zoom: number): void;
+  /** Lets the suggestion list take a key first. */
+  onKey(event: React.KeyboardEvent<HTMLTextAreaElement>): boolean;
   onSelect(s: Selection): void;
   onEditing(e: Editing | null): void;
   onCommit(move?: [number, number]): void;
   onEdit(e: Edit): void;
   onFilter(col: number): void;
+  /** Opens the list of the selected cell. */
+  onList(): void;
   onError(e: unknown): void;
 }
 
@@ -52,8 +70,20 @@ type Drag =
   | { kind: "fill"; source: Box }
   | { kind: "point"; anchor: { r: number; c: number }; prefix: string; suffix: string };
 
+/** Formula text with every cell it mentions in the colour of its outline. It sits behind a text field with clear text. */
+export function Colored({ text, className, style }: { text: string; className: string; style?: React.CSSProperties }) {
+  if (!text.startsWith("=")) return null;
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  for (const k of references(text)) {
+    parts.push(text.slice(at, k.start), <span key={k.start} style={{ color: referenceColor(k.color) }}>{text.slice(k.start, k.end)}</span>);
+    at = k.end;
+  }
+  return <div aria-hidden className={className} style={style}>{parts}{text.slice(at)}{"\u200b"}</div>;
+}
+
 export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
-  const { api, sheet, layout, dataKey, selection, editing } = props;
+  const { api, sheet, layout, dataKey, selection, editing, zoom } = props;
   const host = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -62,13 +92,22 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   const pointed = useRef<{ prefix: string; suffix: string; value: string } | null>(null);
   const [size, setSize] = useState({ w: 800, h: 500 });
   const [scroll, setScroll] = useState({ x: 0, y: 0 });
-  const [data, setData] = useState<{ key: string; cells: Map<string, Cell> }>({ key: "", cells: new Map() });
+  const [data, setData] = useState<{ sheet: number; cells: Map<string, Cell> }>({ sheet, cells: new Map() });
+  const [headed, setHeaded] = useState<number | null>(null);
+  // The newest selection, which a slow jump must start from.
+  const latest = useRef(selection);
+  latest.current = selection;
+  const pick = (s: Selection) => { latest.current = s; props.onSelect(s); };
+  const jumps = useRef<Promise<void> | null>(null);
   const [preview, setPreview] = useState<Layout | null>(null);
   const [fillPreview, setFillPreview] = useState<Box | null>(null);
   const [pointing, setPointing] = useState<Box | null>(null);
   const [cursor, setCursor] = useState("cell");
+  // The cell whose comment is showing: pointed at for a moment, or asked for with ⇧F2.
+  const [reading, setReading] = useState<{ r: number; c: number; key: boolean } | null>(null);
+  const resting = useRef<{ at: string; timer: number }>({ at: "", timer: 0 });
 
-  const shown = preview ?? layout;
+  const shown = useMemo(() => roomy(preview ?? layout), [preview, layout]);
   const { x, y } = useMemo(() => axes(shown), [shown]);
   const view = { width: size.w, height: size.h, scrollX: scroll.x, scrollY: scroll.y, layout: shown, x, y };
   const box = bounds(selection, layout.merges);
@@ -79,20 +118,41 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   useImperativeHandle(ref, () => ({
     focus: () => input.current?.focus({ preventScroll: true }),
     point: () => setPointing(null),
+    field: () => input.current!,
+    reveal: (r, c) => reveal(r, c),
+    spot: (r, c) => spotOf(r, c),
   }));
 
   useLayoutEffect(() => {
     const node = host.current!;
-    const observer = new ResizeObserver(() => setSize({ w: node.clientWidth, h: node.clientHeight }));
+    const measure = () => setSize({ w: node.clientWidth / zoom, h: node.clientHeight / zoom });
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
+  }, [zoom]);
+
+  // The same cells stay at the top left when the zoom changes.
+  const place = useRef(scroll);
+  place.current = scroll;
+  useLayoutEffect(() => { scroller.current!.scrollTo(place.current.x * zoom, place.current.y * zoom); }, [zoom, size]);
+
+  const pinch = useRef({ zoom, onZoom: props.onZoom });
+  pinch.current = { zoom, onZoom: props.onZoom };
+  useEffect(() => {
+    const node = host.current!;
+    let from = 1;
+    const go = (to: number) => pinch.current.onZoom(Math.round(Math.max(ZOOMS[0]!, Math.min(ZOOMS.at(-1)!, to)) * 100) / 100);
+    const start = (e: Event) => { e.preventDefault(); from = pinch.current.zoom; };
+    const change = (e: Event) => { e.preventDefault(); go(from * (e as unknown as { scale: number }).scale); };
+    const wheel = (e: WheelEvent) => { if (e.ctrlKey) { e.preventDefault(); go(pinch.current.zoom * Math.exp(-e.deltaY / 100)); } };
+    node.addEventListener("gesturestart", start);
+    node.addEventListener("gesturechange", change);
+    node.addEventListener("wheel", wheel, { passive: false });
+    return () => { node.removeEventListener("gesturestart", start); node.removeEventListener("gesturechange", change); node.removeEventListener("wheel", wheel); };
   }, []);
 
-  useLayoutEffect(() => {
-    scroller.current!.scrollTo(0, 0);
-    setScroll({ x: 0, y: 0 });
-  }, [sheet]);
-
+  const noted = useMemo(() => new Set(layout.comments.map(k => `${k.r},${k.c}`)), [layout]);
   const boxes = visible(view);
   const want = boxes.map(q => `${q.r0 >> 5}:${q.r1 >> 5}:${q.c0 >> 3}:${q.c1 >> 3}`).join("|");
   useEffect(() => {
@@ -108,7 +168,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       if (!live) return;
       const cells = new Map<string, Cell>();
       for (const part of parts) for (const cell of part) cells.set(`${cell.r},${cell.c}`, cell);
-      setData({ key: dataKey, cells });
+      setData({ sheet, cells });
     }, props.onError);
     return () => { live = false; };
   }, [want, dataKey, sheet, layout]);
@@ -121,14 +181,21 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   }, []);
 
   useLayoutEffect(() => {
-    const scene: Scene = { ...view, cells: data.cells, selection: box, active: selection, fillPreview, pointing: editing ? pointing : null };
+    const here = props.sheetName.toLowerCase();
+    const outlines = references(editing?.value ?? "").filter(k => (k.sheet === null ? editing!.sheet === sheet : k.sheet.toLowerCase() === here))
+      .map(k => ({ box: k.box, color: referenceColor(k.color) }));
+    const scene: Scene = {
+      ...view, zoom, cells: data.sheet === sheet ? data.cells : new Map(), selection: box, active: selection, fillPreview, pointing: editing ? pointing : null,
+      outlines, marks: props.marks ?? NONE, mark: props.mark ?? null, notes: noted,
+    };
     draw(canvas.current!, scene);
-  }, [size, scroll, shown, data, selection, fillPreview, pointing, editing, theme]);
+  }, [size, scroll, shown, data, selection, fillPreview, pointing, editing, theme, zoom, props.marks, props.mark, props.sheetName]);
 
   const reveal = useCallback((r: number, c: number) => {
     const node = scroller.current!;
     const { frozenRows, frozenCols } = layout;
-    let left = node.scrollLeft, top = node.scrollTop;
+    const was = { left: node.scrollLeft / zoom, top: node.scrollTop / zoom };
+    let { left, top } = was;
     if (c > frozenCols && c < MAX_COL) {
       const start = x.start(c), end = start + x.sizeOf(c), frozen = x.start(frozenCols + 1);
       if (start - left < frozen) left = start - frozen;
@@ -139,10 +206,17 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       if (start - top < frozen) top = start - frozen;
       else if (end - top > size.h - HEAD_H - 16) top = end - (size.h - HEAD_H - 16);
     }
-    if (left !== node.scrollLeft || top !== node.scrollTop) node.scrollTo(left, top);
-  }, [x, y, layout, size]);
+    if (left !== was.left || top !== was.top) node.scrollTo(left * zoom, top * zoom);
+  }, [x, y, layout, size, zoom]);
 
   useLayoutEffect(() => { reveal(selection.er, selection.ec); }, [selection.er, selection.ec]);
+  // Another sheet starts at the top, or at the cell that was asked for.
+  useLayoutEffect(() => {
+    const node = scroller.current!;
+    node.scrollTo(0, 0);
+    reveal(selection.r, selection.c);
+    setScroll({ x: node.scrollLeft / zoom, y: node.scrollTop / zoom });
+  }, [sheet]);
 
   useLayoutEffect(() => {
     const node = input.current!;
@@ -166,9 +240,33 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
 
   const mergeAt = (r: number, c: number) => layout.merges.find(m => r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3]);
 
+  /** Where a cell is in the window. */
+  function spotOf(r: number, c: number): Spot {
+    const m = mergeAt(r, c) ?? [r, c, r, c], rect = host.current!.getBoundingClientRect();
+    return {
+      left: rect.left + screenX(view, m[1]) * zoom, top: rect.top + screenY(view, m[0]) * zoom,
+      right: rect.left + (screenX(view, m[3]) + x.sizeOf(m[3])) * zoom, bottom: rect.top + (screenY(view, m[2]) + y.sizeOf(m[2])) * zoom,
+    };
+  }
+
+  /** Shows a cell's comment once the pointer has rested on it. */
+  function rest(cell: { r: number; c: number } | null) {
+    const m = cell && mergeAt(cell.r, cell.c), at = m ? `${m[0]},${m[1]}` : cell ? `${cell.r},${cell.c}` : "";
+    if (at === resting.current.at) return;
+    clearTimeout(resting.current.timer);
+    resting.current = { at, timer: 0 };
+    setReading(now => (now && !now.key ? null : now));
+    if (!noted.has(at)) return;
+    const [r, c] = at.split(",").map(Number) as [number, number];
+    resting.current.timer = window.setTimeout(() => setReading({ r, c, key: false }), 250);
+  }
+  useEffect(() => () => clearTimeout(resting.current.timer), []);
+  // It would be left behind by anything that moves the cells or starts typing.
+  useEffect(() => { setReading(null); }, [selection.r, selection.c, scroll, zoom, sheet, layout, !!editing]);
+
   function hit(event: { clientX: number; clientY: number }) {
     const rect = host.current!.getBoundingClientRect();
-    const px = event.clientX - rect.left, py = event.clientY - rect.top;
+    const px = (event.clientX - rect.left) / zoom, py = (event.clientY - rect.top) / zoom;
     const fx = x.start(shown.frozenCols + 1), fy = y.start(shown.frozenRows + 1);
     const gx = px - HEAD_W, gy = py - HEAD_H;
     const c = x.at(Math.max(0, gx < fx ? gx : gx + scroll.x));
@@ -209,6 +307,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   }
 
   function onPointerDown(event: React.PointerEvent) {
+    rest(null);
     const h = hit(event);
     if (event.target !== canvas.current) return;
     if (event.button === 2) {
@@ -262,11 +361,14 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     const d = drag.current;
     if (!d) {
       const e = edge(h);
+      rest(event.target === canvas.current && !h.onColHead && !h.onRowHead && !h.corner && !editing ? h : null);
+      const over = h.onColHead && event.target === canvas.current ? h.c : event.target === canvas.current ? null : headed;
+      if (over !== headed) setHeaded(over);
       setCursor(e ? (e.column ? "col-resize" : "row-resize") : onFillHandle(h) ? "crosshair" : h.onColHead || h.onRowHead ? "default" : "cell");
       return;
     }
     if (d.kind === "resize") {
-      const next = Math.max(d.column ? 20 : 14, d.size + (d.column ? event.clientX : event.clientY) - d.start);
+      const next = Math.max(d.column ? 20 : 14, d.size + ((d.column ? event.clientX : event.clientY) - d.start) / zoom);
       const key = d.column ? "widths" : "heights";
       setPreview({ ...layout, [key]: { ...layout[key], [d.index]: next } });
       return;
@@ -313,7 +415,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     const m = mergeAt(r, c);
     if (m) [r, c] = m;
     const current = value ?? (await api.content(sheet, r, c));
-    props.onEditing({ r, c, value: current, mode: value === undefined ? "edit" : "enter", from: "cell" });
+    props.onEditing({ r, c, value: current, mode: value === undefined ? "edit" : "enter", from: "cell", sheet });
   }
 
   function onDoubleClick(event: React.MouseEvent) {
@@ -335,16 +437,28 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   }
 
   function move(dr: number, dc: number, extend: boolean, jump: boolean) {
-    let { r, c, er, ec } = selection;
+    // Finding the edge of a block asks the engine, so keys pressed meanwhile wait their turn.
+    if (!jump && !jumps.current) return step(dr, dc, extend);
+    const turn = (jumps.current ?? Promise.resolve()).then(async () => {
+      if (!jump) return step(dr, dc, extend);
+      const { r, c, er, ec } = latest.current;
+      const [row, col] = await api.edge(sheet, extend ? er : r, extend ? ec : c, dr, dc);
+      pick(extend ? { r, c, er: dr ? row : er, ec: dc ? col : ec } : { r: row, c: col, er: row, ec: col });
+    }).catch(props.onError).finally(() => { if (jumps.current === turn) jumps.current = null; });
+    jumps.current = turn;
+  }
+
+  function step(dr: number, dc: number, extend: boolean) {
+    let { r, c, er, ec } = latest.current;
     let row = extend ? er : r, col = extend ? ec : c;
     const m = mergeAt(row, col);
     if (m) {
       if (dr > 0) row = m[2]; if (dr < 0) row = m[0];
       if (dc > 0) col = m[3]; if (dc < 0) col = m[1];
     }
-    if (dr) row = visibleRow(layout, clamp(jump ? (dr > 0 ? (row < layout.rows ? layout.rows : MAX_ROW) : 1) : Math.min(row, MAX_ROW) + dr, MAX_ROW), dr);
-    if (dc) col = clamp(jump ? (dc > 0 ? (col < layout.cols ? layout.cols : MAX_COL) : 1) : Math.min(col, MAX_COL) + dc, MAX_COL);
-    props.onSelect(extend ? { r, c, er: row, ec: col } : { r: row, c: col, er: row, ec: col });
+    if (dr) row = visibleRow(layout, clamp(row + dr, MAX_ROW), dr);
+    if (dc) col = clamp(col + dc, MAX_COL);
+    pick(extend ? { r, c, er: row, ec: col } : { r: row, c: col, er: row, ec: col });
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -353,6 +467,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     const arrow = arrows[key];
     if (editing) {
+      if (props.onKey(event)) return;
       if (key === "Escape") { event.preventDefault(); props.onEditing(null); }
       else if (key === "Enter" && (shiftKey || altKey)) {
         event.preventDefault();
@@ -365,6 +480,15 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       else if (key === "F2") props.onEditing({ ...editing, mode: editing.mode === "edit" ? "enter" : "edit" });
       return;
     }
+    if (props.onKey(event)) return;
+    if (altKey && key === "ArrowDown" && listed) { event.preventDefault(); props.onList(); return; }
+    if (key === "F2" && shiftKey) {
+      event.preventDefault();
+      const [r, c] = mergeAt(selection.r, selection.c) ?? [selection.r, selection.c];
+      setReading(now => (now?.key || !noted.has(`${r},${c}`) ? null : { r, c, key: true }));
+      return;
+    }
+    if (key === "Escape" && reading) { event.preventDefault(); setReading(null); return; }
     if (arrow) { event.preventDefault(); move(arrow[0], arrow[1], shiftKey, metaKey || ctrlKey); return; }
     if (key === "Enter") { event.preventDefault(); move(shiftKey ? -1 : 1, 0, false, false); }
     else if (key === "Tab") { event.preventDefault(); move(0, shiftKey ? -1 : 1, false, false); }
@@ -373,7 +497,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     else if (key === "Home") { event.preventDefault(); const r = metaKey ? 1 : selection.r; props.onSelect({ r, c: 1, er: r, ec: 1 }); }
     else if (key === "PageDown" || key === "PageUp") {
       event.preventDefault();
-      const page = Math.max(1, Math.floor((size.h - HEAD_H) / layout.defaultHeight) - 1);
+      const page = Math.max(1, Math.floor((size.h - HEAD_H) / shown.defaultHeight) - 1);
       move(key === "PageDown" ? page : -page, 0, shiftKey, false);
     } else if (key === " " && ctrlKey) { event.preventDefault(); props.onSelect({ r: 1, c: selection.c, er: MAX_ROW, ec: selection.ec }); }
     else if (key === " " && shiftKey) { event.preventDefault(); props.onSelect({ r: selection.r, c: 1, er: selection.er, ec: MAX_COL }); }
@@ -396,7 +520,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   function filterButtons() {
     const f = layout.filter;
     if (!f) return null;
-    const top = screenY(view, f.r0) + y.sizeOf(f.r0) - 19;
+    const high = y.sizeOf(f.r0), top = screenY(view, f.r0) + high - (high < 40 ? Math.round((high + 17) / 2) : 19);
     if (top < HEAD_H - 4 || top > size.h) return null;
     const out = [];
     for (let c = f.c0; c <= Math.min(f.c1, f.c0 + 200); c++) {
@@ -417,6 +541,46 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     return out;
   }
 
+  const anchor = mergeAt(selection.r, selection.c) ?? [selection.r, selection.c, selection.r, selection.c];
+  const listed = layout.lists.some(b => anchor[0] >= b[0] && anchor[0] <= b[2] && anchor[1] >= b[1] && anchor[1] <= b[3]);
+  function listButton() {
+    if (!listed || editing) return null;
+    const top = screenY(view, anchor[0]), high = screenY(view, anchor[2]) + y.sizeOf(anchor[2]) - top;
+    const end = screenX(view, anchor[3]) + x.sizeOf(anchor[3]);
+    const fx = anchor[3] > shown.frozenCols ? HEAD_W + x.start(shown.frozenCols + 1) : HEAD_W;
+    const fy = anchor[0] > shown.frozenRows ? HEAD_H + y.start(shown.frozenRows + 1) : HEAD_H;
+    if (!high || top < fy - 1 || top > size.h || end < fx || end - 20 > size.w) return null;
+    // Beside the cell so it hides nothing; inside when the window ends there.
+    return (
+      <button type="button" data-list className="filter-button" style={{ left: end + 18 < size.w ? end + 1 : end - 19, top: top + Math.max(0, Math.min(4, (high - 22) / 2)) }} aria-label="Choose from the list" title="Choose from the list (⌥↓)"
+        onPointerDown={e => { e.preventDefault(); e.stopPropagation(); }} onDoubleClick={e => e.stopPropagation()} onClick={props.onList}>
+        <Icon icon={ArrowDown01Icon} size={14} />
+      </button>
+    );
+  }
+
+  /** On a column's letter: a hint that its text could be dates or numbers, and its summary. */
+  function headerButtons() {
+    const out = [], stop = { onPointerDown: (e: React.PointerEvent) => e.stopPropagation(), onDoubleClick: (e: React.MouseEvent) => e.stopPropagation() };
+    const spot = (c: number) => {
+      const left = screenX(view, c), from = c > shown.frozenCols ? HEAD_W + x.start(shown.frozenCols + 1) : HEAD_W;
+      return left >= from && left < size.w && x.sizeOf(c) >= 44 ? left : null;
+    };
+    for (const hint of props.hints) {
+      const c = hint.range.c0, left = spot(c);
+      if (left === null) continue;
+      const about = hint.kind === "date" ? "These dates are stored as text" : "These numbers are stored as text";
+      out.push(
+        <button key={`h${c}`} type="button" className="head-button hint-button" style={{ left: left + 3, top: 3 }} aria-label={`${about}, column ${columnName(c)}`} title={`${about}. Click to fix.`}
+          {...stop} onClick={() => props.onHint(hint)}><Icon icon={MagicWand01Icon} size={14} /></button>);
+    }
+    const left = headed === null || editing || cursor === "col-resize" ? null : spot(headed);
+    if (left !== null) out.push(
+      <button key="column" type="button" className="head-button" style={{ left: left + x.sizeOf(headed!) - 23, top: 3 }} aria-label={`Summary of column ${columnName(headed!)}`} title="Column summary"
+        {...stop} onClick={() => props.onColumn(headed!)}><Icon icon={ArrowDown01Icon} size={14} /></button>);
+    return out;
+  }
+
   let editorStyle: React.CSSProperties = { left: HEAD_W, top: HEAD_H, width: 1, height: 1, opacity: 0 };
   if (editing && editing.from === "cell") {
     const m = mergeAt(editing.r, editing.c);
@@ -429,15 +593,20 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   }
 
   return (
-    <div ref={host} className="grid" style={{ cursor }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onDoubleClick={onDoubleClick}>
-      <div ref={scroller} className="grid-scroller" onScroll={e => setScroll({ x: e.currentTarget.scrollLeft, y: e.currentTarget.scrollTop })}>
-        <canvas ref={canvas} className="grid-canvas" style={{ width: size.w, height: size.h }} aria-label={`Spreadsheet, ${cellName(selection.r, selection.c)} selected`} />
-        <div style={{ width: HEAD_W + x.start(extentCols + 1), height: Math.max(0, HEAD_H + y.start(extentRows + 1) - size.h) }} />
+    <div ref={host} className="grid" style={{ cursor }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerLeave={() => { setHeaded(null); rest(null); }} onDoubleClick={onDoubleClick}>
+      <div ref={scroller} className="grid-scroller" onScroll={e => setScroll({ x: e.currentTarget.scrollLeft / zoom, y: e.currentTarget.scrollTop / zoom })}>
+        <canvas ref={canvas} className="grid-canvas" style={{ width: size.w * zoom, height: size.h * zoom }} aria-label={`Spreadsheet, ${cellName(selection.r, selection.c)} selected`} />
+        <div style={{ width: (HEAD_W + x.start(extentCols + 1)) * zoom, height: Math.max(0, HEAD_H + y.start(extentRows + 1) - size.h) * zoom }} />
       </div>
+      <div className="grid-over" style={{ transform: `scale(${zoom})` }}>
       {filterButtons()}
+      {headerButtons()}
+      {listButton()}
+      {reading && <CommentCard at={spotOf(reading.r, reading.c)} text={layout.comments.find(k => k.r === reading.r && k.c === reading.c)?.text ?? ""} />}
+      {editing?.from === "cell" && <Colored className="cell-editor paint" style={editorStyle} text={editing.value} />}
       <textarea
         ref={input}
-        className={editing?.from === "cell" ? "cell-editor" : "cell-editor idle"}
+        className={editing?.from !== "cell" ? "cell-editor idle" : editing.value.startsWith("=") ? "cell-editor clear" : "cell-editor"}
         style={editorStyle}
         aria-label={`Cell ${cellName(selection.r, selection.c)}`}
         spellCheck={false} autoCorrect="off" autoCapitalize="off" wrap="off" autoFocus
@@ -452,6 +621,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
           if (text) props.onEdit({ type: "paste", sheet, r: box.r0, c: box.c0, text });
         }}
       />
+      </div>
     </div>
   );
 });

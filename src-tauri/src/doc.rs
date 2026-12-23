@@ -2,8 +2,9 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use ironcalc_base::cell::CellValue;
+use ironcalc_base::cf_types::CfRuleInput;
 use ironcalc_base::expressions::types::Area;
-use ironcalc_base::types::CellType;
+use ironcalc_base::types::{CellType, Color, Style};
 use ironcalc_base::{BorderArea, Model, UserModel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,7 +17,7 @@ const MAX_EDIT_CELLS: i64 = 200_000;
 
 pub type Res<T> = Result<T, String>;
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct Range {
     pub sheet: u32,
     pub r0: i32,
@@ -26,7 +27,7 @@ pub struct Range {
 }
 
 impl Range {
-    fn area(&self) -> Area {
+    pub(crate) fn area(&self) -> Area {
         Area {
             sheet: self.sheet,
             row: self.r0,
@@ -116,6 +117,38 @@ pub enum Edit {
         c: i32,
         text: String,
     },
+    /// Pastes `values`, `formats`, or both with rows and columns `swapped`.
+    PasteSpecial {
+        range: Range,
+        text: String,
+        what: String,
+    },
+    /// Types into many cells: sheet, row, column, what is typed.
+    Inputs {
+        cells: Vec<(u32, i32, i32, String)>,
+    },
+    Replace {
+        query: String,
+        with: String,
+        /// One sheet, or the whole workbook.
+        sheet: Option<u32>,
+        /// One cell, or every match.
+        cell: Option<(u32, i32, i32)>,
+    },
+    /// Turns text into dates or numbers.
+    Convert {
+        range: Range,
+        order: Option<String>,
+    },
+    /// Colours cells by a rule.
+    Rule {
+        range: Range,
+        rule: Box<CfRuleInput>,
+    },
+    DeleteRule {
+        sheet: u32,
+        index: u32,
+    },
     Undo,
     Redo,
 }
@@ -132,6 +165,7 @@ pub struct CellView {
 #[derive(Serialize)]
 pub struct SheetInfo {
     pub index: u32,
+    pub color: String,
     pub name: String,
     pub hidden: bool,
 }
@@ -142,12 +176,32 @@ struct Copied {
     sheet: u32,
     range: (i32, i32, i32, i32),
     data: Value,
+    /// Results without formulas, as they would be typed.
+    values: Vec<Vec<String>>,
+}
+
+/// A change to the shape of the workbook, kept so it can be repeated on the file as it was opened.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Op {
+    /// `insertRows`, `deleteRows`, `insertCols` or `deleteCols`.
+    Cells {
+        sheet: u32,
+        op: String,
+        at: i32,
+        count: i32,
+    },
+    Sheet {
+        op: String,
+        sheet: u32,
+        name: String,
+    },
 }
 
 /// One undo step: how many engine steps it took, and the filters to put back with it.
 struct Step {
     engine: usize,
     filters: Option<Filters>,
+    ops: Vec<Op>,
 }
 
 pub struct Doc {
@@ -160,6 +214,8 @@ pub struct Doc {
     pub revision: u64,
     pub saved_revision: u64,
     copied: Option<Copied>,
+    /// Shape changes made before a recovery, which undo no longer reaches.
+    pub(crate) earlier: Vec<Op>,
 }
 
 impl Doc {
@@ -175,6 +231,39 @@ impl Doc {
             revision: 0,
             saved_revision: 0,
             copied: None,
+            earlier: Vec::new(),
+        }
+    }
+
+    /// Brings back a workbook from a recovery copy.
+    pub fn restore(bytes: &[u8], earlier: Vec<Op>) -> Res<Doc> {
+        let mut model = UserModel::from_bytes(bytes, "en")?;
+        model.evaluate();
+        Ok(Doc {
+            model,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            filters: Filters::new(),
+            view: 0,
+            revision: 1,
+            saved_revision: 0,
+            copied: None,
+            earlier,
+        })
+    }
+
+    /// Every shape change since the file was opened, oldest first.
+    pub fn log(&self) -> Vec<Op> {
+        let steps = self.undo.iter().flat_map(|s| &s.ops);
+        self.earlier.iter().chain(steps).cloned().collect()
+    }
+
+    /// Notes what the last undo step did to the shape of the workbook.
+    fn note(&mut self, before: u64, ops: Vec<Op>) {
+        if self.revision != before {
+            if let Some(step) = self.undo.last_mut() {
+                step.ops = ops;
+            }
         }
     }
 
@@ -223,6 +312,21 @@ impl Doc {
                 self.check_paste(sheet, r, &text)?;
                 self.paste(sheet, r, c, &text)
             }
+            Edit::PasteSpecial { range, text, what } => self.paste_special(range, &text, &what),
+            Edit::Inputs { cells } => self.type_all(&cells),
+            Edit::Replace {
+                query,
+                with,
+                sheet,
+                cell,
+            } => self.replace(&query, &with, sheet, cell).map(|_| ()),
+            Edit::Convert { range, order } => self.convert(range, order.as_deref()),
+            Edit::Rule { range, rule } => self.add_rule(range, *rule),
+            Edit::DeleteRule { sheet, index } => self.action(|m, n| {
+                m.delete_conditional_formatting(sheet, index)?;
+                *n += 1;
+                Ok(())
+            }),
             Edit::Undo => self.undo(),
             Edit::Redo => self.redo(),
         }
@@ -232,7 +336,7 @@ impl Doc {
         self.revision != self.saved_revision
     }
 
-    fn action<F>(&mut self, f: F) -> Res<()>
+    pub(crate) fn action<F>(&mut self, f: F) -> Res<()>
     where
         F: FnOnce(&mut UserModel<'static>, &mut usize) -> Res<()>,
     {
@@ -250,6 +354,7 @@ impl Doc {
             self.undo.push(Step {
                 engine: steps,
                 filters: None,
+                ops: Vec::new(),
             });
             self.redo.clear();
             self.revision += 1;
@@ -311,6 +416,7 @@ impl Doc {
             .map(|(i, p)| SheetInfo {
                 index: i as u32,
                 hidden: p.state != "visible",
+                color: self.model.resolve_color(&p.color),
                 name: p.name,
             })
             .collect()
@@ -326,7 +432,7 @@ impl Doc {
         Ok((d.max_row, d.max_column))
     }
 
-    fn clamp_to_used(&self, mut range: Range) -> Res<Range> {
+    pub(crate) fn clamp_to_used(&self, mut range: Range) -> Res<Range> {
         let (rows, cols) = self.used(range.sheet)?;
         range.r1 = range.r1.min(rows.max(range.r0));
         range.c1 = range.c1.min(cols.max(range.c0));
@@ -341,7 +447,7 @@ impl Doc {
         Ok(())
     }
 
-    fn kind(&self, sheet: u32, r: i32, c: i32) -> Res<&'static str> {
+    pub(crate) fn kind(&self, sheet: u32, r: i32, c: i32) -> Res<&'static str> {
         let model = self.model.get_model();
         if matches!(model.get_cell_value_by_index(sheet, r, c)?, CellValue::None) {
             return Ok("empty");
@@ -362,9 +468,10 @@ impl Doc {
                 continue;
             }
             for c in range.c0.max(1)..=range.c1.min(MAX_COL) {
-                let style = self.model.get_extended_cell_style(sheet, r, c)?.style;
+                let extended = self.model.get_extended_cell_style(sheet, r, c)?;
+                let style = extended.style;
                 let kind = self.kind(sheet, r, c)?;
-                let plain = style == Default::default();
+                let plain = style == Default::default() && extended.data_bar.is_none();
                 if kind == "empty" && plain {
                     continue;
                 }
@@ -380,6 +487,27 @@ impl Doc {
                         let parent = &path[1..path.len() - 6];
                         s[parent]["color"] = json!(resolved);
                     }
+                }
+                for (side, item) in [
+                    ("left", &style.border.left),
+                    ("right", &style.border.right),
+                    ("top", &style.border.top),
+                    ("bottom", &style.border.bottom),
+                ] {
+                    if let Some(item) = item {
+                        s["border"][side]["color"] = json!(self.model.resolve_color(&item.color));
+                    }
+                }
+                if let Some(bar) = extended.data_bar {
+                    s["bar"] = json!({
+                        "color": self.model.resolve_color(if bar.value < bar.axis_position {
+                            &bar.negative_color
+                        } else {
+                            &bar.positive_color
+                        }),
+                        "value": bar.value,
+                        "axis": bar.axis_position,
+                    });
                 }
                 let t = self.model.get_formatted_cell_value(sheet, r, c)?;
                 out.push(CellView {
@@ -451,6 +579,86 @@ impl Doc {
             }
             Ok(())
         })
+    }
+
+    /// Types into many cells as one undo step.
+    pub fn set_inputs(&mut self, sheet: u32, cells: &[(i32, i32, String)]) -> Res<()> {
+        self.action(|m, n| {
+            for (r, c, value) in cells {
+                m.set_user_input(sheet, *r, *c, value)?;
+                *n += 1;
+                if value.contains('\n') && !value.starts_with('=') {
+                    let cell = Range {
+                        sheet,
+                        r0: *r,
+                        c0: *c,
+                        r1: *r,
+                        c1: *c,
+                    };
+                    m.update_range_style(&cell.area(), "alignment.wrap_text", "true")?;
+                    *n += 1;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Sets several style properties as one undo step.
+    pub fn set_styles(&mut self, range: Range, styles: &[(&str, String)]) -> Res<()> {
+        self.action(|m, n| {
+            for (path, value) in styles {
+                m.update_range_style(&range.area(), path, value)?;
+                *n += 1;
+            }
+            Ok(())
+        })
+    }
+
+    /// Adds a sheet holding a small table with a bold header, as one undo step.
+    pub fn add_table(&mut self, name: &str, rows: &[Vec<String>]) -> Res<()> {
+        let sheet = self.sheets().len() as u32;
+        let before = self.revision;
+        self.action(|m, n| {
+            m.new_sheet()?;
+            *n += 1;
+            m.rename_sheet(sheet, name)?;
+            *n += 1;
+            for (r, row) in (1..).zip(rows) {
+                for (c, value) in (1..).zip(row) {
+                    m.set_user_input(sheet, r, c, value)?;
+                    *n += 1;
+                }
+            }
+            let header = Range {
+                sheet,
+                r0: 1,
+                c0: 1,
+                r1: 1,
+                c1: rows.first().map_or(1, |r| r.len() as i32),
+            };
+            m.update_range_style(&header.area(), "font.b", "true")?;
+            *n += 1;
+            m.set_columns_width(sheet, 1, header.c1, 180.0)?;
+            *n += 1;
+            Ok(())
+        })?;
+        self.note(before, added(sheet, name));
+        Ok(())
+    }
+
+    /// Adds a named sheet after the last one as one undo step.
+    pub fn add_sheet(&mut self, name: &str) -> Res<()> {
+        let index = self.sheets().len() as u32;
+        let before = self.revision;
+        self.action(|m, n| {
+            m.new_sheet()?;
+            *n += 1;
+            m.rename_sheet(index, name)?;
+            *n += 1;
+            Ok(())
+        })?;
+        self.note(before, added(index, name));
+        Ok(())
     }
 
     pub fn clear(&mut self, range: Range, what: &str) -> Res<()> {
@@ -528,6 +736,9 @@ impl Doc {
         let filters = self.filters.clone();
         let before = self.revision;
         self.action(|m, n| {
+            if op.starts_with("insert") || op.starts_with("delete") {
+                *n += shift_names(m, sheet, op, &deletions)?;
+            }
             match op {
                 "insertRows" => m.insert_rows(sheet, at, count)?,
                 "deleteRows" => {
@@ -556,6 +767,18 @@ impl Doc {
             }
             if let Some(step) = self.undo.last_mut() {
                 step.filters = Some(filters);
+            }
+            if op.starts_with("insert") || op.starts_with("delete") {
+                let ops = deletions
+                    .iter()
+                    .map(|&(at, count)| Op::Cells {
+                        sheet,
+                        op: op.into(),
+                        at,
+                        count,
+                    })
+                    .collect();
+                self.note(before, ops);
             }
             self.refilter()?;
         }
@@ -622,9 +845,15 @@ impl Doc {
         })
     }
 
+    /// `name` is the new name, the colour (empty for none) or the position to move to.
     pub fn sheet_op(&mut self, op: &str, sheet: u32, name: &str) -> Res<()> {
+        let before = self.revision;
         self.action(|m, n| {
             match op {
+                "move" => m.move_sheet(sheet, name.parse().map_err(|_| "Not a position.")?)?,
+                "color" => m.set_sheet_color(sheet, &Color::from_param(name)?)?,
+                "hide" => m.hide_sheet(sheet)?,
+                "show" => m.unhide_sheet(sheet)?,
                 "add" => m.new_sheet()?,
                 "delete" => m.delete_sheet(sheet)?,
                 "duplicate" => m.duplicate_sheet(sheet)?,
@@ -633,7 +862,12 @@ impl Doc {
             }
             *n += 1;
             Ok(())
-        })
+        })?;
+        if !matches!(op, "color" | "hide" | "show") {
+            let (op, name) = (op.into(), name.into());
+            self.note(before, vec![Op::Sheet { op, sheet, name }]);
+        }
+        Ok(())
     }
 
     fn select(
@@ -724,7 +958,15 @@ impl Doc {
         }
         let value = self.snapshot(range)?;
         let text = self.tsv(range)?;
+        let values = (range.r0..=range.r1)
+            .map(|r| {
+                (range.c0..=range.c1)
+                    .map(|c| self.result(range.sheet, r, c))
+                    .collect()
+            })
+            .collect::<Res<Vec<Vec<String>>>>()?;
         self.copied = Some(Copied {
+            values,
             cut,
             text: text.clone(),
             sheet: range.sheet,
@@ -732,6 +974,121 @@ impl Doc {
             data: value["data"].clone(),
         });
         Ok(text)
+    }
+
+    /// Text the way it has to be typed to stay text: `001` needs an apostrophe, `Kochi` does not.
+    pub(crate) fn as_text(&self, text: &str) -> String {
+        if text.is_empty() || self.model.get_model().is_typed_as_text(text) {
+            text.to_string()
+        } else {
+            format!("'{text}")
+        }
+    }
+
+    /// What a cell holds, with a formula replaced by its result.
+    fn result(&self, sheet: u32, r: i32, c: i32) -> Res<String> {
+        let model = self.model.get_model();
+        Ok(match model.get_cell_value_by_index(sheet, r, c)? {
+            CellValue::None => String::new(),
+            CellValue::Number(n) => n.to_string(),
+            CellValue::Boolean(b) => b.to_string().to_uppercase(),
+            CellValue::String(s) if model.get_cell_type(sheet, r, c)? == CellType::Text => {
+                self.as_text(&s)
+            }
+            CellValue::String(s) => s,
+        })
+    }
+
+    pub fn paste_special(&mut self, to: Range, text: &str, what: &str) -> Res<()> {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let copied = self.copied.as_ref().filter(|k| k.text == text);
+        if copied.is_some_and(|k| k.cut) {
+            return Err("These cells were cut. Copy them instead, then try again.".into());
+        }
+        let mut styles: Vec<Vec<Style>> = Vec::new();
+        if let (Some(k), true) = (copied, what != "values") {
+            for r in k.range.0..=k.range.2 {
+                let row = &k.data[r.to_string()];
+                let row = (k.range.1..=k.range.3).map(|c| {
+                    let style = &row[c.to_string()]["style"];
+                    serde_json::from_value(style.clone()).unwrap_or_default()
+                });
+                styles.push(row.collect());
+            }
+        }
+        if what == "formats" && styles.is_empty() {
+            return Err("Only cells copied in Sheaf, without hidden rows, bring their formatting.".into());
+        }
+        if text.is_empty() && copied.is_none() {
+            return Err("There is nothing to paste.".into());
+        }
+        let mut values: Vec<Vec<String>> = match copied {
+            Some(k) => k.values.clone(),
+            None => text
+                .strip_suffix('\n')
+                .unwrap_or(&text)
+                .split('\n')
+                .map(|l| l.split('\t').map(String::from).collect())
+                .collect(),
+        };
+        if what == "swapped" {
+            values = swapped(values);
+            styles = swapped(styles);
+        }
+        let high = values.len() as i32;
+        let wide = values.iter().map(Vec::len).max().unwrap_or(0) as i32;
+        // A bigger selection is filled when the copy fits into it a whole number of times.
+        let area = if to.r1 == MAX_ROW || to.c1 == MAX_COL {
+            self.clamp_to_used(to)?
+        } else {
+            to
+        };
+        let (h, w) = (area.r1 - area.r0 + 1, area.c1 - area.c0 + 1);
+        let fits = h >= high && w >= wide && h % high == 0 && w % wide.max(1) == 0;
+        let (h, w) = if fits { (h, w) } else { (high, wide) };
+        let area = Range {
+            r1: to.r0 + h - 1,
+            c1: to.c0 + w - 1,
+            ..to
+        };
+        if area.r1 > MAX_ROW || area.c1 > MAX_COL {
+            return Err("There is not enough room here.".into());
+        }
+        Self::check_size(&area)?;
+        if self.has_hidden(area.sheet, area.r0, area.r1) {
+            return Err("Clear the filter before pasting over hidden rows.".into());
+        }
+        let (rows, cols) = (high as usize, wide as usize);
+        self.action(|m, n| {
+            if what != "formats" {
+                for r in area.r0..=area.r1 {
+                    for c in area.c0..=area.c1 {
+                        let row = &values[(r - area.r0) as usize % rows];
+                        let value = row.get((c - area.c0) as usize % cols);
+                        m.set_user_input(area.sheet, r, c, value.map_or("", String::as_str))?;
+                        *n += 1;
+                    }
+                }
+            }
+            if !styles.is_empty() {
+                Self::select(m, area.sheet, area.r0, area.c0, area.r1, area.c1)?;
+                // The mark that keeps `001` a text belongs to what a cell holds, not to its look.
+                let mut looks = Vec::new();
+                for r in area.r0..=area.r1 {
+                    let mut row = Vec::new();
+                    for c in area.c0..=area.c1 {
+                        let look = &styles[(r - area.r0) as usize % rows];
+                        let mut look = look[(c - area.c0) as usize % cols].clone();
+                        look.quote_prefix = m.get_cell_style(area.sheet, r, c)?.quote_prefix;
+                        row.push(look);
+                    }
+                    looks.push(row);
+                }
+                m.on_paste_styles(&looks)?;
+                *n += 1;
+            }
+            Ok(())
+        })
     }
 
     pub fn paste(&mut self, sheet: u32, r: i32, c: i32, text: &str) -> Res<()> {
@@ -924,6 +1281,7 @@ impl Doc {
         }
         let sheet = range.sheet;
         self.action(|m, n| {
+            let rules = m.get_conditional_formatting_list(sheet)?.len();
             for (source, target, data) in moves {
                 Self::select(m, range.sheet, target, range.c0, target, range.c0)?;
                 m.paste_from_clipboard(
@@ -933,6 +1291,11 @@ impl Doc {
                     false,
                 )?;
                 *n += 1;
+                // Colour rules stay where they are; the pasted row brings copies of them.
+                while m.get_conditional_formatting_list(sheet)?.len() > rules {
+                    m.delete_conditional_formatting(sheet, rules as u32)?;
+                    *n += 1;
+                }
             }
             Ok(())
         })?;
@@ -971,29 +1334,54 @@ impl Doc {
         Ok(json!({ "count": count, "numbers": numbers, "sum": sum,
             "min": (numbers > 0).then_some(min), "max": (numbers > 0).then_some(max) }))
     }
+}
 
-    pub fn find(&self, sheet: u32, query: &str, after: (i32, i32)) -> Res<Option<(i32, i32)>> {
-        let needle = query.to_lowercase();
-        if needle.is_empty() {
-            return Ok(None);
+/// Moves the ranges behind defined names along with rows or columns that come or go, which the
+/// engine leaves out. Returns the number of engine steps.
+fn shift_names(
+    m: &mut UserModel<'static>,
+    sheet: u32,
+    op: &str,
+    changes: &[(i32, i32)],
+) -> Res<usize> {
+    let name = m.get_model().workbook.worksheet(sheet)?.get_name();
+    let mut steps = 0;
+    for (label, scope, formula) in m.get_defined_name_list() {
+        let mut moved = formula.clone();
+        for &(at, count) in changes {
+            let shift = xlsx_patch::refs::RowColShift {
+                rows: op.ends_with("Rows"),
+                start: (at - 1) as u32,
+                count: count as u32,
+                insert: op.starts_with("insert"),
+            };
+            moved = xlsx_patch::refs::adjust_formula(&moved, &shift, &name, false)
+                .map_err(|e| e.to_string())?;
         }
-        let (rows, cols) = self.used(sheet)?;
-        let mut first = None;
-        for r in 1..=rows {
-            if self.is_hidden(sheet, r) {
-                continue;
-            }
-            for c in 1..=cols {
-                let text = self.model.get_formatted_cell_value(sheet, r, c)?;
-                if !text.to_lowercase().contains(&needle) {
-                    continue;
-                }
-                if (r, c) > after {
-                    return Ok(Some((r, c)));
-                }
-                first.get_or_insert((r, c));
-            }
+        if moved != formula {
+            m.update_defined_name(&label, scope, &label, scope, &moved)?;
+            steps += 1;
         }
-        Ok(first)
     }
+    Ok(steps)
+}
+
+fn added(sheet: u32, name: &str) -> Vec<Op> {
+    let op = |op: &str, name: &str| Op::Sheet {
+        op: op.into(),
+        sheet,
+        name: name.into(),
+    };
+    vec![op("add", ""), op("rename", name)]
+}
+
+fn swapped<T: Clone + Default>(rows: Vec<Vec<T>>) -> Vec<Vec<T>> {
+    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..wide)
+        .map(|c| {
+            rows.iter()
+                .map(|row| row.get(c).cloned().unwrap_or_default())
+                .collect()
+        })
+        .collect()
 }

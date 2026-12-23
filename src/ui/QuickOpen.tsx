@@ -9,9 +9,19 @@ interface Props {
   files: QuickFile[] | null;
   onClose(): void;
   onOpen(file: QuickFile): void;
+  onAction(id: string): void;
 }
 
-export function QuickOpen({ files, onClose, onOpen }: Props) {
+const ACTIONS: [id: string, label: string, keys: string, also: string][] = [
+  ["autoSum", "AutoSum", "⌥ ⌘ T", "total add sum"], ["chart", "Make a chart", "⇧ ⌘ C", "graph pie bar line"], ["charts", "Show charts beside the sheet", "", "graph live"],
+  ["column", "Column summary", "⌥ ⌘ I", "average total duplicates blanks"], ["rules", "Colour rules", "", "conditional formatting color highlight bars"],
+  ["convert", "Text to dates or numbers", "", "convert fix"], ["replace", "Find and replace", "⌥ ⌘ F", "search"], ["filter", "Filter", "⇧ ⌘ F", ""], ["sortCustom", "Sort by columns", "⇧ ⌘ R", "order"],
+  ["pasteValues", "Paste values only", "⇧ ⌘ V", "special numbers plain"], ["pasteFormats", "Paste formatting only", "⌥ ⌘ V", "special style"], ["pasteSwapped", "Paste with rows and columns swapped", "", "special transpose flip"],
+  ["checkUpdates", "Check for updates", "", "version github new"], ["restart", "Restart Sheaf", "", "update reopen reload"],
+  ["print", "Print or save as PDF", "", "paper page"], ["exportCsv", "Export as CSV", "", "save"], ["zoomIn", "Zoom in", "⌘ +", "bigger"], ["zoomOut", "Zoom out", "⌘ −", "smaller"], ["zoomReset", "Actual size", "⌘ 0", "zoom 100%"],
+];
+
+export function QuickOpen({ files, onClose, onOpen, onAction }: Props) {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<QuickFile[]>([]);
   const open = !!files;
@@ -26,6 +36,7 @@ export function QuickOpen({ files, onClose, onOpen }: Props) {
   }, [open, query]);
 
   const known = new Set((files ?? []).map(f => f.path));
+  const actions = query.trim() ? ACTIONS : [];
   const all = [...(files ?? []), ...found.filter(f => !known.has(f.path))];
 
   return (
@@ -39,13 +50,15 @@ export function QuickOpen({ files, onClose, onOpen }: Props) {
         }}>
           <Dialog.Title className="quick-title">Quick Open</Dialog.Title>
           <CommandPalette
-            autoFocus label="Quick Open" placeholder="Search any file on this Mac" onClose={onClose} onQueryChange={setQuery}
-            items={all.map(f => ({
+            autoFocus label="Quick Open" placeholder="Search files on this Mac, or an action" onClose={onClose} onQueryChange={setQuery}
+            items={[...actions.map(([id, label, keys, also]) => ({ id: `action:${id}`, label, keywords: also.split(" ").filter(Boolean), group: "Actions", shortcut: keys || undefined })), ...all.map(f => ({
               id: f.path, label: f.name, description: f.folder, keywords: [f.path],
               group: f.recent ? "Recent" : f.sheet ? "Spreadsheets" : "Other files, open in their own app",
               icon: <Icon icon={f.sheet ? Table01Icon : File01Icon} size={16} />,
-            }))}
-            onSelect={item => { const file = all.find(f => f.path === item.id); onClose(); if (file) onOpen(file); }}
+            }))]}
+            onSelect={item => {
+              if (item.id.startsWith("action:")) { onClose(); setTimeout(() => onAction(item.id.slice(7)), 60); return; }
+              const file = all.find(f => f.path === item.id); onClose(); if (file) onOpen(file); }}
           />
         </Dialog.Content>
       </Dialog.Portal>

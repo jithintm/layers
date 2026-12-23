@@ -1,4 +1,4 @@
-use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{AboutMetadata, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 fn item(app: &AppHandle, id: &str, label: &str, keys: &str) -> tauri::Result<MenuItem<Wry>> {
@@ -6,6 +6,9 @@ fn item(app: &AppHandle, id: &str, label: &str, keys: &str) -> tauri::Result<Men
 }
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let agents =
+        CheckMenuItem::with_id(app, "agents", "Allow AI Agents", true, false, None::<&str>)?;
+    app.manage(crate::app::agent::Switch(agents.clone()));
     let line = || PredefinedMenuItem::separator(app);
     Menu::with_items(
         app,
@@ -16,6 +19,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 true,
                 &[
                     &PredefinedMenuItem::about(app, None, Some(AboutMetadata::default()))?,
+                    &item(app, "checkUpdates", "Check for Updates…", "")?,
+                    &line()?,
+                    &agents,
                     &line()?,
                     &PredefinedMenuItem::services(app, None)?,
                     &line()?,
@@ -42,6 +48,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &item(app, "odOpen", "Open from OneDrive…", "Cmd+Shift+O")?,
                     &item(app, "odSave", "Upload to OneDrive…", "Cmd+Shift+U")?,
                     &line()?,
+                    &item(app, "print", "Print…", "Cmd+Alt+P")?,
+                    &line()?,
                     &item(app, "closeTab", "Close Tab", "Cmd+W")?,
                     &item(app, "closeWindow", "Close Window", "Cmd+Shift+W")?,
                 ],
@@ -57,9 +65,15 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &PredefinedMenuItem::cut(app, None)?,
                     &PredefinedMenuItem::copy(app, None)?,
                     &PredefinedMenuItem::paste(app, None)?,
+                    &item(app, "pasteValues", "Paste Values Only", "Cmd+Shift+V")?,
+                    &item(app, "pasteFormats", "Paste Formatting Only", "Cmd+Alt+V")?,
+                    &item(app, "pasteSwapped", "Paste with Rows and Columns Swapped", "")?,
                     &item(app, "selectAll", "Select All", "Cmd+A")?,
                     &line()?,
                     &item(app, "find", "Find…", "Cmd+F")?,
+                    &item(app, "replace", "Find and Replace…", "Cmd+Alt+F")?,
+                    &item(app, "findNext", "Find Next", "Cmd+G")?,
+                    &item(app, "findPrev", "Find Previous", "Cmd+Shift+G")?,
                 ],
             )?,
             &Submenu::with_items(
@@ -70,6 +84,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &item(app, "bold", "Bold", "Cmd+B")?,
                     &item(app, "italic", "Italic", "Cmd+I")?,
                     &item(app, "underline", "Underline", "Cmd+U")?,
+                    &line()?,
+                    &item(app, "rules", "Colour Rules…", "")?,
                 ],
             )?,
             &Submenu::with_items(
@@ -81,6 +97,25 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &item(app, "sortDesc", "Sort Z → A", "")?,
                     &item(app, "sortCustom", "Sort…", "Cmd+Shift+R")?,
                     &item(app, "filter", "Filter", "Cmd+Shift+F")?,
+                    &line()?,
+                    &item(app, "autoSum", "AutoSum", "Cmd+Alt+T")?,
+                    &item(app, "column", "Column Summary", "Cmd+Alt+I")?,
+                    &item(app, "convert", "Text to Dates or Numbers…", "")?,
+                    &line()?,
+                    &item(app, "chart", "Chart…", "Cmd+Shift+C")?,
+                    &item(app, "charts", "Charts Beside Sheet", "")?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app,
+                "View",
+                true,
+                &[
+                    &item(app, "zoomIn", "Zoom In", "Cmd+=")?,
+                    &item(app, "zoomOut", "Zoom Out", "Cmd+-")?,
+                    &item(app, "zoomReset", "Actual Size", "Cmd+0")?,
+                    &line()?,
+                    &item(app, "sidebar", "Show or Hide Tabs", "Cmd+\\")?,
                 ],
             )?,
             &Submenu::with_items(
@@ -92,7 +127,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &PredefinedMenuItem::maximize(app, None)?,
                     &PredefinedMenuItem::fullscreen(app, None)?,
                     &line()?,
-                    &item(app, "sidebar", "Show or Hide Tabs", "Cmd+\\")?,
                     &item(app, "nextTab", "Next Tab", "Ctrl+Tab")?,
                     &item(app, "prevTab", "Previous Tab", "Ctrl+Shift+Tab")?,
                     &line()?,
@@ -112,6 +146,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 }
 
 pub fn handle(app: &AppHandle, id: &str) {
+    if id == "agents" {
+        return crate::app::agent::store_switch(app);
+    }
     match app.get_webview_window("main") {
         Some(window) if id == "quit" || id == "closeWindow" => {
             let _ = window.close();

@@ -1,0 +1,43 @@
+name: Release
+
+# To publish: raise the version as the README says, commit, then push a tag such as v0.2.0.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS (universal)
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: npm ci
+      - run: npm test
+      - run: npx tauri build --target universal-apple-darwin --config src-tauri/tauri.release.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+      # One step, so nobody is offered a release whose files are still missing.
+      - run: |
+          mkdir out
+          built=src-tauri/target/universal-apple-darwin/release/bundle/macos
+          ditto -c -k --keepParent "$built/Sheaf.app" out/Sheaf-macos-universal.zip
+          cp "$built/Sheaf.app.tar.gz" out/
+          node scripts/latest.mjs "$GITHUB_REF_NAME" "$built/Sheaf.app.tar.gz.sig"
+          mv latest.json out/
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "Sheaf ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

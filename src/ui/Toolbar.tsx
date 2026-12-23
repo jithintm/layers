@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { FilterIcon, PaintBucketIcon, Redo02Icon, TextAlignCenterIcon, TextAlignLeftIcon, TextAlignRightIcon, TextBoldIcon, TextColorIcon, TextItalicIcon, TextStrikethroughIcon, TextUnderlineIcon, TextWrapIcon, Undo02Icon } from "@hugeicons/core-free-icons";
+import { FilterIcon, PaintBucketIcon, PieChartIcon, Redo02Icon, TextAlignCenterIcon, TextAlignLeftIcon, TextAlignRightIcon, TextBoldIcon, TextColorIcon, TextItalicIcon, TextStrikethroughIcon, TextUnderlineIcon, TextWrapIcon, Undo02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/registry/lib/icons";
 import { Pick } from "./Pick";
 import { Button } from "@/registry/components/button/button";
@@ -31,6 +31,7 @@ interface Props {
   filtering: boolean;
   onFilter(): void;
   onCustomSort(): void;
+  onChart(): void;
   onUndo(): void;
   onRedo(): void;
 }
@@ -117,6 +118,7 @@ export function Toolbar(p: Props) {
       ]} />
       <span className="divider" />
       <Tool tip={p.filtering ? "Remove filter (⇧⌘F)" : "Filter (⇧⌘F)"} pressed={p.filtering} onClick={p.onFilter}><Icon icon={FilterIcon} size={16} /></Tool>
+      <Tool tip="Chart (⇧⌘C)" onClick={p.onChart}><Icon icon={PieChartIcon} size={16} /></Tool>
       <DropdownMenu label="Sort" items={[
         { label: "A → Z, smallest first", onSelect: () => p.onSort(true) },
         { label: "Z → A, largest first", onSelect: () => p.onSort(false) },

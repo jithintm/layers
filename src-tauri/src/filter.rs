@@ -20,6 +20,8 @@ pub struct Filter {
     excluded: BTreeMap<i32, HashSet<String>>,
     /// Worked out when the filter or the row order changes, not while typing.
     pub hidden: BTreeSet<i32>,
+    /// For each filtered column: the first values shown, how many are shown, and how many there are.
+    labels: BTreeMap<i32, (Vec<String>, usize, usize)>,
 }
 
 pub type Filters = HashMap<u32, Filter>;
@@ -191,6 +193,26 @@ impl Doc {
                 continue;
             };
             filter.hidden.clear();
+            filter.labels.clear();
+            for (&c, values) in &filter.excluded {
+                let mut seen = HashSet::new();
+                let mut first = Vec::new();
+                let mut shown = 0;
+                for r in filter.r0 + 1..=filter.r1 {
+                    let text = self.shown_text(sheet as u32, r, c)?;
+                    if seen.contains(&text) {
+                        continue;
+                    }
+                    if !values.contains(&text) {
+                        shown += 1;
+                        if first.len() < 2 {
+                            first.push(text.clone());
+                        }
+                    }
+                    seen.insert(text);
+                }
+                filter.labels.insert(c, (first, shown, seen.len()));
+            }
             for r in filter.r0 + 1..=filter.r1 {
                 for (&c, values) in &filter.excluded {
                     if values.contains(&self.shown_text(sheet as u32, r, c)?) {
@@ -269,9 +291,19 @@ impl Doc {
             None => Value::Null,
             Some(f) => {
                 let total = (f.r1 - f.r0).max(0) as usize;
+                let chips: Vec<Value> = f
+                    .labels
+                    .iter()
+                    .map(|(&col, (first, shown, of))| {
+                        let title = self.shown_text(sheet, f.r0, col).unwrap_or_default();
+                        json!({ "col": col, "title": title, "values": first, "shown": shown, "of": of })
+                    })
+                    .collect();
                 json!({
                     "r0": f.r0, "c0": f.c0, "r1": f.r1, "c1": f.c1,
                     "active": f.excluded.keys().collect::<Vec<_>>(),
+                    "excluded": f.excluded,
+                    "chips": chips,
                     "total": total,
                     "shown": total.saturating_sub(f.hidden.len()),
                 })

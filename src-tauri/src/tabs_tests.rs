@@ -225,3 +225,206 @@ fn several_sheets_saved_as_csv_stay_unsaved() {
     assert!(dirty(&tabs, a));
     assert!(tabs.sessions[&a].path.is_none());
 }
+
+#[test]
+fn a_file_with_a_chart_saves_in_place_and_keeps_it() {
+    let dir = Dir::new("keep");
+    let path = dir.file("rich.xlsx");
+    fs::write(&path, include_bytes!("fixtures/rich.xlsx")).unwrap();
+    let mut tabs = Tabs::default();
+    let id = tabs.open_file(None, &path).unwrap();
+    assert!(tabs.sessions[&id].losses().is_empty());
+    tabs.sessions.get_mut(&id).unwrap().doc.set_input(0, 2, 3, "99").unwrap();
+    for _ in 0..2 {
+        let result = tabs.save_file(id, None, 0, false).unwrap();
+        assert_eq!(result["status"], "saved", "{result}");
+        assert!(files::scan_xlsx(&fs::read(&path).unwrap()).unwrap().iter().any(|w| w == "charts"));
+        tabs.sessions.get_mut(&id).unwrap().doc.set_input(0, 2, 3, "98").unwrap();
+    }
+    // Another format, or a change that cannot be kept, still asks first.
+    let s = tabs.sessions.get_mut(&id).unwrap();
+    s.original = Some(Arc::new(b"not a file".to_vec()));
+    let before = fs::read(&path).unwrap();
+    let result = tabs.save_file(id, None, 0, false).unwrap();
+    assert_eq!(result["status"], "lossy");
+    assert!(result["info"]["warnings"].as_array().unwrap().iter().any(|w| w == "charts"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn unsaved_work_comes_back_after_a_crash() {
+    let dir = Dir::new("crash");
+    let path = dir.file("rich.xlsx");
+    fs::write(&path, include_bytes!("fixtures/rich.xlsx")).unwrap();
+    fs::write(dir.file("plain.csv"), "a,b\n1,2\n").unwrap();
+    let copies = dir.file("copies");
+    fs::create_dir_all(&copies).unwrap();
+
+    let app = App::default();
+    let store = crate::recovery::Store::at(copies.clone());
+    let (rich, blank) = {
+        let mut tabs = lock(&app.tabs);
+        let blank = tabs.push(Session::blank().unwrap());
+        tabs.sessions.get_mut(&blank).unwrap().doc.set_input(0, 1, 1, "draft").unwrap();
+        tabs.open_file(None, &dir.file("plain.csv")).unwrap();
+        let rich = tabs.open_file(None, &path).unwrap();
+        let s = tabs.sessions.get_mut(&rich).unwrap();
+        s.doc.structure(0, "insertRows", 3, 1).unwrap();
+        s.doc.set_input(0, 3, 1, "kept").unwrap();
+        (rich, blank)
+    };
+    let before = fs::read(&path).unwrap();
+    let mut last = Last::default();
+    // Nothing is copied while typing goes on; the next look finds it settled.
+    copy_unsaved(&app, &store, &mut last);
+    copy_unsaved(&app, &store, &mut last);
+    assert_eq!(fs::read(&path).unwrap(), before, "the real file is not touched");
+    assert_eq!(last.tabs.len(), 3);
+    drop(app);
+    let _ = (rich, blank);
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let next = crate::recovery::Store::at(copies.clone());
+    let app = App::default();
+    lock(&app.tabs).restore(&next);
+    {
+        let mut tabs = lock(&app.tabs);
+        assert_eq!(tabs.order.len(), 3);
+        let names: Vec<String> = tabs.order.iter().map(|id| tabs.sessions[id].name.clone()).collect();
+        assert_eq!(names, ["Untitled.xlsx", "plain.csv", "rich.xlsx"]);
+        let (a, b, c) = (tabs.order[0], tabs.order[1], tabs.order[2]);
+        assert_eq!(tabs.active, c);
+        assert!(tabs.sessions[&a].recovered && tabs.sessions[&a].doc.dirty());
+        assert!(!tabs.sessions[&b].recovered && !tabs.sessions[&b].doc.dirty());
+        assert_eq!(tabs.sessions[&c].doc.content(0, 3, 1).unwrap(), "kept");
+        // It still knows the original, so saving keeps the chart and the inserted row.
+        let result = tabs.save_file(c, None, 0, false).unwrap();
+        assert_eq!(result["status"], "saved", "{result}");
+        let saved = files::import("rich.xlsx", &fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.content(0, 3, 1).unwrap(), "kept");
+        // Giving up the draft leaves an empty workbook.
+        let fresh = tabs.discard(a).unwrap();
+        assert!(tabs.sessions[&fresh].untouched());
+    }
+    let mut last = Last::default();
+    copy_unsaved(&app, &next, &mut last);
+    copy_unsaved(&app, &next, &mut last);
+    assert!(next.orphans().is_empty(), "{:?}", next.orphans());
+}
+
+#[test]
+fn a_recovered_file_does_not_overwrite_a_newer_one() {
+    let dir = Dir::new("newer");
+    let path = dir.file("a.csv");
+    fs::write(&path, "1\n").unwrap();
+    let mut tabs = Tabs::default();
+    let id = tabs.open_file(None, &path).unwrap();
+    let s = tabs.sessions.get_mut(&id).unwrap();
+    s.doc.set_input(0, 1, 1, "2").unwrap();
+    let back = Session::recover(s.head(), Doc::restore(&s.doc.model.to_bytes(), s.doc.log()).unwrap(), None);
+    fs::write(&path, "1000\n").unwrap();
+    tabs.close(id);
+    let id = tabs.push(back);
+    assert!(tabs.save_file(id, None, 0, false).unwrap_err().contains("changed on disk"));
+}
+
+#[test]
+fn a_restart_brings_back_tabs_and_the_newest_unsaved_work() {
+    let dir = Dir::new("restart");
+    let path = dir.file("rich.xlsx");
+    fs::write(&path, include_bytes!("fixtures/rich.xlsx")).unwrap();
+    fs::write(dir.file("plain.csv"), "a,b\n1,2\n").unwrap();
+    let copies = dir.file("copies");
+    fs::create_dir_all(&copies).unwrap();
+    let app = App::default();
+    let store = crate::recovery::Store::at(copies.clone());
+    let (draft, rich) = {
+        let mut tabs = lock(&app.tabs);
+        let draft = tabs.push(Session::blank().unwrap());
+        tabs.sessions.get_mut(&draft).unwrap().doc.set_input(0, 1, 1, "first").unwrap();
+        let rich = tabs.open_file(None, &path).unwrap();
+        tabs.open_file(None, &dir.file("plain.csv")).unwrap();
+        tabs.sessions.get_mut(&rich).unwrap().recovered = true;
+        tabs.sessions.get_mut(&rich).unwrap().doc.set_input(0, 9, 1, "rescued").unwrap();
+        tabs.active = rich;
+        (draft, rich)
+    };
+    let mut last = Last::default();
+    copy_unsaved(&app, &store, &mut last);
+    copy_unsaved(&app, &store, &mut last);
+    // Typed a moment before, so the usual copying has not seen it.
+    lock(&app.tabs).sessions.get_mut(&draft).unwrap().doc.set_input(0, 1, 1, "last word").unwrap();
+    keep_all(&app, &store).unwrap();
+    let before = fs::read(&path).unwrap();
+    let _ = rich;
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let next = crate::recovery::Store::at(copies.clone());
+    let app = App::default();
+    lock(&app.tabs).restore(&next);
+    {
+        let tabs = lock(&app.tabs);
+        let s: Vec<&Session> = tabs.order.iter().map(|id| &tabs.sessions[id]).collect();
+        assert_eq!(s.len(), 3);
+        assert_eq!(s[0].doc.content(0, 1, 1).unwrap(), "last word");
+        assert!(s[0].doc.dirty() && !s[0].recovered, "an ordinary draft is not a rescue");
+        assert_eq!(s[1].doc.content(0, 9, 1).unwrap(), "rescued");
+        assert!(s[1].recovered, "still waiting for Keep or Discard");
+        assert!(!s[2].doc.dirty());
+        assert_eq!(tabs.active, tabs.order[1]);
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // A second restart straight away keeps it all once more, without leftovers.
+    keep_all(&app, &next).unwrap();
+    assert_eq!(next.orphans().len(), 0);
+    let third = crate::recovery::Store::at(copies);
+    assert_eq!(third.last().tabs.len(), 3);
+}
+
+#[test]
+fn a_restart_is_refused_when_work_cannot_be_kept() {
+    let dir = Dir::new("restart-refused");
+    let app = App::default();
+    let id = lock(&app.tabs).push(Session::blank().unwrap());
+    lock(&app.tabs).sessions.get_mut(&id).unwrap().doc.set_input(0, 1, 1, "x").unwrap();
+    let store = crate::recovery::Store::at(dir.file("not-there"));
+    assert!(keep_all(&app, &store).is_err());
+}
+
+#[test]
+fn a_restart_keeps_an_unedited_onedrive_workbook() {
+    let dir = Dir::new("restart-remote");
+    let copies = dir.file("copies");
+    fs::create_dir_all(&copies).unwrap();
+    let open = || {
+        let loaded = files::open_bytes("rich.xlsx", include_bytes!("fixtures/rich.xlsx")).unwrap();
+        let remote = Remote { id: "item".into(), etag: "v1".into() };
+        let mut s = Session::from(loaded, "rich.xlsx".into(), None, Some(remote));
+        s.doc.saved_revision = s.doc.revision;
+        s
+    };
+    let app = App::default();
+    let mut store = crate::recovery::Store::at(copies.clone());
+    lock(&app.tabs).push(open());
+    keep_all(&app, &store).unwrap();
+    let mut app = app;
+    // Twice, since the second restart starts from what the first one brought back.
+    for _ in 0..2 {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store = crate::recovery::Store::at(copies.clone());
+        app = App::default();
+        lock(&app.tabs).restore(&store);
+        {
+            let tabs = lock(&app.tabs);
+            assert_eq!(tabs.order.len(), 1);
+            let s = &tabs.sessions[&tabs.order[0]];
+            assert_eq!(s.name, "rich.xlsx");
+            assert!(!s.doc.dirty() && !s.recovered && s.original.is_some());
+            assert_eq!(s.remote.as_ref().unwrap().etag, "v1");
+        }
+        keep_all(&app, &store).unwrap();
+        assert!(store.orphans().is_empty());
+    }
+    let mut last = Last::default();
+    copy_unsaved(&app, &store, &mut last);
+}

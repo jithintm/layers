@@ -1,6 +1,6 @@
 [package]
 name = "sheaf"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 
@@ -12,15 +12,18 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ironcalc = "0.9.1"
 ironcalc_base = "0.9.1"
 calamine = { version = "0.40", features = ["dates"] }
 csv = "1"
+quick-xml = "0.36"
+xlsx_patch = { path = "../vendor/xlsx-patch" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 arboard = "3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
@@ -33,6 +36,7 @@ chrono = "0.4"
 
 [patch.crates-io]
 ironcalc = { path = "../vendor/ironcalc" }
+ironcalc_base = { path = "../vendor/ironcalc_base" }
 
 [profile.release]
 strip = true

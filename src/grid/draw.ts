@@ -8,6 +8,13 @@ export interface Scene {
   width: number; height: number; scrollX: number; scrollY: number;
   layout: Layout; x: Axis; y: Axis; cells: Map<string, Cell>;
   selection: Box; active: { r: number; c: number }; fillPreview: Box | null; pointing: Box | null;
+  zoom: number;
+  /** Cells of the formula being typed, each in the colour its name has. */
+  outlines: { box: Box; color: string }[];
+  /** Found cells, as `row,column`, and the one the search is at. */
+  marks: Set<string>; mark: string | null;
+  /** Cells with a comment, as `row,column`. */
+  notes: Set<string>;
 }
 
 const FONT = '-apple-system, "Inter Variable", sans-serif';
@@ -45,7 +52,7 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, width: number) {
 }
 
 export function draw(canvas: HTMLCanvasElement, s: Scene) {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = (window.devicePixelRatio || 1) * s.zoom;
   if (canvas.width !== Math.round(s.width * ratio) || canvas.height !== Math.round(s.height * ratio)) {
     canvas.width = Math.round(s.width * ratio);
     canvas.height = Math.round(s.height * ratio);
@@ -56,8 +63,8 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
   const color = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
   const bg = color("--surface", "#fff"), fg = color("--foreground", "#111");
   const line = color("--border-subtle", "#e5e5e5"), strong = color("--border-strong", "#bbb");
-  const head = color("--surface-muted", "#f4f4f4"), muted = color("--text-secondary", "#666");
-  const accent = color("--accent", "#0f62e6");
+  const head = bg, muted = color("--text-secondary", "#666");
+  const accent = color("--accent", "#0f62e6"), found = "#f2a600";
   const { layout: l, x, y } = s;
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, s.width, s.height);
@@ -88,6 +95,9 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       const px = Math.round(screenX(s, c) + x.sizeOf(c)) - 0.5;
       ctx.moveTo(px, clipY); ctx.lineTo(px, s.height);
     }
+    // Rows are what the eye follows, so the lines between columns are fainter.
+    ctx.globalAlpha = 0.6; ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.beginPath();
     for (let r = q.r0; r <= q.r1; r++) {
       const py = Math.round(screenY(s, r) + y.sizeOf(r)) - 0.5;
       ctx.moveTo(clipX, py); ctx.lineTo(s.width, py);
@@ -105,7 +115,7 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
           seen.add(`${ar},${ac}`);
         }
         const cell = s.cells.get(`${ar},${ac}`);
-        if (!cell && !m) continue;
+        if (!cell && !m && !s.notes.has(`${r},${c}`)) continue;
         if (!m && !y.sizeOf(r)) continue;
         items.push({ r: ar, c: ac, cell, box: rect(m ? { r0: m[0], c0: m[1], r1: m[2], c1: m[3] } : { r0: r, c0: c, r1: r, c1: c }) });
       }
@@ -115,6 +125,17 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       if (fill || merged.has(`${r},${c}`)) {
         ctx.fillStyle = fill || bg;
         ctx.fillRect(box.left, box.top, box.w - 1, box.h - 1);
+      }
+      const bar = cell?.s.bar;
+      if (bar) {
+        const room = box.w - 7, axis = box.left + 3 + room * bar.axis, end = box.left + 3 + room * bar.value;
+        ctx.globalAlpha = 0.4; ctx.fillStyle = bar.color || accent;
+        ctx.fillRect(Math.min(axis, end), box.top + 2, Math.abs(end - axis), box.h - 5); ctx.globalAlpha = 1;
+      }
+      const key = `${r},${c}`;
+      if (s.marks.has(key)) {
+        ctx.globalAlpha = key === s.mark ? 0.55 : 0.22; ctx.fillStyle = found;
+        ctx.fillRect(box.left, box.top, box.w - 1, box.h - 1); ctx.globalAlpha = 1;
       }
     }
 
@@ -151,7 +172,8 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       const lines = isWrap ? wrap(ctx, text, box.w - 8) : text.split("\n");
       const lh = size * 1.3, block = lines.length * lh;
       const v = alignment?.vertical;
-      const top = v === "top" ? box.top + 3 : v === "center" ? box.top + (box.h - block) / 2 : box.top + box.h - block - 2;
+      const plain = (!v || v === "bottom") && lines.length === 1 && box.h <= l.defaultHeight + 0.5;
+      const top = v === "top" ? box.top + 3 : v === "center" || plain ? box.top + (box.h - block) / 2 : box.top + box.h - block - 2;
       lines.forEach((t, i) => {
         const ty = top + i * lh + lh / 2;
         ctx.fillText(t, tx, ty);
@@ -169,7 +191,8 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       if (!cell) continue;
       for (const [side, b] of Object.entries(cell.s.border)) {
         if (!b || typeof b !== "object") continue;
-        ctx.strokeStyle = muted;
+        // Black is the usual ink, so it follows the theme like text does.
+        ctx.strokeStyle = b.color && !(b.color.toUpperCase() === "#000000" && !cell.s.fill.color) ? b.color : fg;
         ctx.lineWidth = b.style === "thick" ? 2.5 : b.style?.startsWith("medium") ? 2 : 1;
         ctx.beginPath();
         const l0 = box.left - 0.5, r0 = box.left + box.w - 0.5, t0 = box.top - 0.5, b0 = box.top + box.h - 0.5;
@@ -181,15 +204,28 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       }
     }
 
-    const sel = rect(s.selection);
-    if (s.selection.r0 !== s.selection.r1 || s.selection.c0 !== s.selection.c1) {
-      ctx.globalAlpha = 0.1; ctx.fillStyle = accent; ctx.fillRect(sel.left, sel.top, sel.w, sel.h); ctx.globalAlpha = 1;
+    ctx.fillStyle = accent;
+    for (const { box, r, c } of items) {
+      if (!s.notes.has(`${r},${c}`)) continue;
+      const right = box.left + box.w - 1;
+      ctx.beginPath(); ctx.moveTo(right - 7, box.top); ctx.lineTo(right, box.top); ctx.lineTo(right, box.top + 7); ctx.fill();
     }
+
+    const sel = rect(s.selection);
+    const one = s.selection.r0 === s.selection.r1 && s.selection.c0 === s.selection.c1;
+    ctx.globalAlpha = one ? 0.06 : 0.1; ctx.fillStyle = accent; ctx.fillRect(sel.left, sel.top, sel.w, sel.h); ctx.globalAlpha = 1;
     ctx.strokeStyle = accent;
     ctx.lineWidth = 2;
-    ctx.strokeRect(sel.left - 0.5, sel.top - 0.5, sel.w, sel.h);
+    ctx.beginPath(); ctx.roundRect(sel.left - 0.5, sel.top - 0.5, sel.w, sel.h, Math.min(4, sel.w / 2, sel.h / 2)); ctx.stroke();
     ctx.fillStyle = accent;
-    ctx.fillRect(sel.left + sel.w - 4, sel.top + sel.h - 4, 7, 7);
+    ctx.beginPath(); ctx.roundRect(sel.left + sel.w - 4, sel.top + sel.h - 4, 7, 7, 2); ctx.fill();
+    for (const { box, color } of s.outlines) {
+      const e = rect({ ...box, r1: Math.min(box.r1, Math.max(q.r1, box.r0)), c1: Math.min(box.c1, Math.max(q.c1, box.c0)) });
+      ctx.strokeStyle = ctx.fillStyle = color;
+      ctx.globalAlpha = 0.1; ctx.fillRect(e.left, e.top, e.w - 1, e.h - 1); ctx.globalAlpha = 1;
+      ctx.strokeRect(e.left, e.top, e.w - 1, e.h - 1);
+    }
+    ctx.strokeStyle = accent;
     for (const extra of [s.fillPreview, s.pointing]) {
       if (!extra) continue;
       const e = rect(extra);
@@ -221,7 +257,6 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
         const [rx, ry, rw, rh] = horizontal ? [pos, 0, size, HEAD_H] : [0, pos, HEAD_W, size];
         ctx.fillStyle = head; ctx.fillRect(rx, ry, rw, rh);
         if (selected) { ctx.globalAlpha = 0.16; ctx.fillStyle = accent; ctx.fillRect(rx, ry, rw, rh); ctx.globalAlpha = 1; }
-        ctx.strokeStyle = strong; ctx.lineWidth = 0.5; ctx.strokeRect(rx - 0.5, ry - 0.5, rw, rh);
         ctx.fillStyle = selected ? fg : muted;
         ctx.fillText(horizontal ? columnName(i) : String(i), rx + rw / 2, ry + rh / 2 + 0.5);
       }
@@ -237,7 +272,19 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
   ctx.beginPath();
   if (l.frozenCols) { ctx.moveTo(fx - 0.5, 0); ctx.lineTo(fx - 0.5, s.height); }
   if (l.frozenRows) { ctx.moveTo(0, fy - 0.5); ctx.lineTo(s.width, fy - 0.5); }
+  ctx.stroke();
+  ctx.strokeStyle = line;
+  ctx.beginPath();
   ctx.moveTo(HEAD_W - 0.5, 0); ctx.lineTo(HEAD_W - 0.5, s.height);
   ctx.moveTo(0, HEAD_H - 0.5); ctx.lineTo(s.width, HEAD_H - 0.5);
   ctx.stroke();
+
+  // Locked rows and columns cast a shadow once something has scrolled under them.
+  const shade = (x0: number, y0: number, w: number, h: number, across: boolean) => {
+    const fade = ctx.createLinearGradient(x0, y0, across ? x0 + w : x0, across ? y0 : y0 + h);
+    fade.addColorStop(0, `rgb(0 0 0 / ${matchMedia("(prefers-color-scheme: dark)").matches ? 0.6 : 0.16})`); fade.addColorStop(1, "rgb(0 0 0 / 0)");
+    ctx.fillStyle = fade; ctx.fillRect(x0, y0, w, h);
+  };
+  if (l.frozenCols && s.scrollX > 0) shade(fx, 0, 8, s.height, true);
+  if (l.frozenRows && s.scrollY > 0) shade(0, fy, s.width, 8, false);
 }
