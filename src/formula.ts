@@ -13,8 +13,15 @@ const COLORS = {
   light: ["#1f6fd1", "#c2410c", "#7c3aed", "#0f766e", "#be185d", "#4d7c0f"],
   dark: ["#6cabff", "#ff9a63", "#bd9dff", "#45cdbb", "#ff85bd", "#a9d356"],
 };
+/** The theme colours that stand in for the ones above, in the same order. */
+export const TONES = ["sky", "amber", "violet", "teal", "rose", "green"] as const;
 export const referenceColor = (index: number) => {
-  const list = COLORS[document.documentElement.dataset.theme === "dark" ? "dark" : "light"];
+  const root = document.documentElement, list = COLORS[root.dataset.theme === "dark" ? "dark" : "light"];
+  // The canvas needs the colour itself, not the name of a variable.
+  if ("look" in root.dataset) {
+    const css = getComputedStyle(root), tone = TONES[index % TONES.length];
+    return (css.getPropertyValue(`--cell-${tone}`) || css.getPropertyValue(`--tone-${tone}`)).trim();
+  }
   return list[index % list.length]!;
 };
 

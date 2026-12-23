@@ -61,7 +61,11 @@ Enter commits. Shift+Enter or Option+Enter adds a line inside the cell.
 
 ## Appearance
 
-⌘, opens Settings. Layers follows the light or dark mode of your Mac; choose Light or Dark there to set it for Layers alone. The slider below makes light mode yellower, or dark mode lighter; each remembers its own setting. You can also pick the Dusk or Night app icon. It changes in the Dock at once and on the app itself, so it stays after you quit and after updates.
+⌘, opens Settings. Layers follows the light or dark mode of your Mac; choose Light or Dark there to set it for Layers alone. The slider below makes light mode yellower, or dark mode lighter; each remembers its own setting.
+
+Themes (in the Layers menu, or the button in Settings) has 23 looks, from gradients such as Aurora and Sunset to Catppuccin, Nord and Rosé Pine, each in light and dark. Customize makes your own: the sheet's background, text, grid lines and accent, the colors of cells named in a formula, and the window gradient. See-through cells lets the window colors show behind the cells. Text is adjusted until it reads, whatever you pick; cells with their own colors, printing and saved charts are not touched.
+
+You can also pick the Dusk or Night app icon. It changes in the Dock at once and on the app itself, so it stays after you quit and after updates.
 
 ## Updates
 

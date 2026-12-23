@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from "react";
+import { PLAIN } from "./theme/looks";
+import { findLook, readLook, tokens, type Look, type Mode } from "./theme/theme";
 
-/** How far the background is moved, from 0 (as designed) to 100: yellower in light mode, lighter in dark mode. */
-export type Mode = "light" | "dark";
 type Colour = [lightness: number, chroma: number, hue: number];
 
-// From the design's own colour to the one at the far end. Text moves too, so it stays as easy to read.
+// The slider for the default theme. From the design's own colour to the one at the far end. Text moves too, so it stays as easy to read.
 const RANGE: Record<Mode, Record<string, [Colour, Colour]>> = {
   light: {
     background: [[99.2, 0, 90], [93.5, .05, 90]], surface: [[100, 0, 90], [95.5, .05, 92]], "surface-raised": [[100, 0, 90], [96.5, .045, 92]],
@@ -27,18 +27,59 @@ const listeners = new Set<() => void>();
 let version = 0;
 
 export const mode = (): Mode => (system.matches ? "dark" : "light");
+/** What is on screen: a theme of your own can be dark in light mode. */
+export const shown = (): Mode => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+/** How far the background is moved, from 0 (as the theme has it) to 100: yellower when light, lighter when dark. */
 export const amount = (of: Mode) => Math.min(100, Math.max(0, Number(localStorage.getItem(`look.${of}`)) || 0));
 
+/** How far the window colours show through the cells, from 0 to 100, with any theme. */
+export const seeThrough = () => Math.min(100, Math.max(0, Number(localStorage.getItem("look.cells")) || 0));
+export function setSeeThrough(value: number) {
+  localStorage.setItem("look.cells", String(value));
+  applyLook();
+}
+
+/** A damaged theme must not stop the app from drawing. */
+function saved(): Look[] {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem("themes") ?? "[]");
+    return Array.isArray(list) ? list.flatMap(v => (typeof v?.id === "string" ? readLook(v, v.id) ?? [] : [])) : [];
+  } catch { return []; }
+}
+let own = saved();
+export const looks = () => own;
+export const look = () => findLook(localStorage.getItem("theme") ?? "", own);
+export function saveLooks(id: string, list = own) {
+  own = list;
+  localStorage.setItem("themes", JSON.stringify(list));
+  localStorage.setItem("theme", id);
+  applyLook();
+}
+
+let set: string[] = [];
 export function applyLook() {
-  const root = document.documentElement, now = mode(), t = amount(now) / 100;
-  root.dataset.theme = now;
-  for (const name of new Set([...Object.keys(RANGE.light), ...Object.keys(RANGE.dark)])) {
-    const ends = RANGE[now][name];
+  const root = document.documentElement, now = mode(), picked = look(), vars: Record<string, string> = {};
+  if (picked.id === PLAIN.id) {
+    const t = amount(now) / 100;
+    root.dataset.theme = now;
+    delete root.dataset.look;
+    delete root.dataset.accent;
     // At zero the stylesheet's own colours are left alone.
-    if (!ends || !t) { root.style.removeProperty(`--${name}`); continue; }
-    const [l, c, h] = ends[0].map((from, i) => +(from + (ends[1][i]! - from) * t).toFixed(4));
-    root.style.setProperty(`--${name}`, `oklch(${l}% ${c} ${h})`);
+    if (t) for (const [name, ends] of Object.entries(RANGE[now])) {
+      const [l, c, h] = ends[0].map((from, i) => +(from + (ends[1][i]! - from) * t).toFixed(4));
+      vars[name] = `oklch(${l}% ${c} ${h})`;
+    }
+  } else {
+    const dark = tokens(picked, now).dark ? "dark" : "light";
+    root.dataset.theme = dark;
+    root.dataset.look = "";
+    // A name the stylesheet does not know switches its own accents off.
+    root.dataset.accent = "look";
+    Object.assign(vars, tokens(picked, now, amount(dark) / 100, seeThrough() / 100).vars);
   }
+  for (const name of set) if (!(name in vars)) root.style.removeProperty(`--${name}`);
+  for (const [name, value] of Object.entries(vars)) root.style.setProperty(`--${name}`, value);
+  set = Object.keys(vars);
   version++;
   listeners.forEach(f => f());
 }

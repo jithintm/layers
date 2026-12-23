@@ -1,4 +1,4 @@
-:root { --soft: color-mix(in oklab, var(--foreground) 5%, var(--surface)); --font-body: -apple-system, "Inter Variable", sans-serif; --font-display: var(--font-body); }
+:root { --soft: color-mix(in oklab, var(--foreground) 5%, var(--surface)); --hover: color-mix(in oklab, var(--foreground) 7%, transparent); --card-edge: var(--border); --font-mono: ui-monospace, "SF Mono", Menlo, monospace; --font-body: -apple-system, "Inter Variable", sans-serif; --font-display: var(--font-body); }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; overflow: hidden; }
 body { background: var(--background); color: var(--foreground); font-family: var(--font-body); font-size: 13px; user-select: none; -webkit-user-select: none; }
@@ -48,6 +48,8 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 .fx { color: var(--text-muted); font-style: italic; }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 12px; border-bottom: 1px solid var(--border); background: color-mix(in oklab, var(--warning) 14%, var(--surface)); }
 .middle { display: flex; flex: 1; gap: 10px; min-height: 0; padding: 6px 12px; background: var(--surface); }
+/* The window colours again, smooth and without the grain, under a sheet that lets some of them through. */
+[data-look] .middle { background: linear-gradient(var(--cells, var(--surface)), var(--cells, var(--surface))), var(--chrome) fixed; }
 .grid-area { position: relative; flex: 1; min-width: 0; }
 .grid-area > div:first-child { position: absolute; inset: 0; }
 .grid { position: absolute; inset: 1px; overflow: hidden; border-radius: 10px; outline: 1px solid var(--border); touch-action: none; }
@@ -83,7 +85,7 @@ details[open] > summary { margin-bottom: 10px; }
 .quick { position: fixed; top: 12vh; left: 50%; z-index: 51; width: min(560px, calc(100vw - 32px)); transform: translateX(-50%); }
 .quick-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .filter-button { position: absolute; z-index: 2; display: flex; width: 17px; height: 17px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: default; }
-.filter-button.active { border-color: var(--accent); background: var(--accent); color: #fff; }
+.filter-button.active { border-color: var(--accent); background: var(--accent); color: var(--accent-foreground); }
 .filter-form { display: grid; gap: 10px; }
 .filter-row { display: flex; gap: 8px; }
 .filter-row.end { justify-content: flex-end; }
@@ -111,7 +113,7 @@ details[open] > summary { margin-bottom: 10px; }
 .formula.paint { position: absolute; inset: 0; overflow: hidden; padding: 5px 10px; border-radius: 8px; background: var(--soft); font: 13px/18px var(--font-body); font-variant-numeric: tabular-nums; white-space: pre-wrap; overflow-wrap: break-word; }
 .cell-editor.clear, :root .formula-bar .formula.clear { background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--foreground); }
 .head-button { position: absolute; z-index: 2; display: grid; width: 18px; height: 18px; place-items: center; padding: 0; border: 0; border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: default; }
-.head-button:hover { background: var(--accent); color: #fff; }
+.head-button:hover { background: var(--accent); color: var(--accent-foreground); }
 .hint-button { color: var(--accent); }
 .find { position: absolute; top: 8px; right: 24px; z-index: 12; display: flex; gap: 4px; padding: 8px 10px 8px 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); box-shadow: var(--shadow-floating); }
 .find-more { align-self: start; margin-top: 5px; padding: 4px; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); line-height: 0; }
@@ -256,3 +258,18 @@ details[open] > summary { margin-bottom: 10px; }
 :root { --lift: var(--surface); }
 :root[data-theme="dark"] { --lift: oklch(36% .002 286); }
 :root[data-clear] { --scrim: transparent; }
+.setting { display: flex; align-items: center; justify-content: space-between; }
+/* A theme colours the window, and the work area is one raised sheet on it. The default look has neither. */
+@media screen { :root[data-look] body, :root[data-look] .sidebar.floating { background: var(--grain), var(--chrome), var(--surface-muted); } }
+[data-look] .sidebar { border: 0; background: none; }
+/* The sidebar sits on the window colours, so it has its own set, checked against them. Values that mix others are mixed again here. */
+[data-look] .sidebar {
+  --foreground: var(--side-foreground); --text-secondary: var(--side-text-secondary); --text-muted: var(--side-text-muted);
+  --surface: var(--side-surface); --surface-muted: color-mix(in oklab, var(--side-foreground) 7%, transparent); --soft: color-mix(in oklab, var(--side-foreground) 8%, transparent);
+  --border: color-mix(in oklab, var(--side-foreground) 14%, transparent); --border-strong: color-mix(in oklab, var(--side-foreground) 24%, transparent);
+  --danger: var(--side-danger); color: var(--foreground);
+}
+[data-look] .doc-tab i { background: var(--side-accent); }
+[data-look] .shell > :is(.book, .loading) { height: auto; margin: 8px 8px 8px 0; overflow: hidden; border: 1px solid color-mix(in oklab, var(--side-foreground) 10%, transparent); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
+/* Without the sidebar the window buttons sit on the sheet, so it fills the window. */
+[data-look] .no-sidebar > :is(.book, .loading) { margin: 0; border: 0; border-radius: 0; }

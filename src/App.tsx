@@ -7,6 +7,7 @@ import { api, type Info, type QuickFile, type Tab, type TabList } from "./api";
 import { ConfirmDialog, type Question } from "./ui/Dialogs";
 import { QuickOpen } from "./ui/QuickOpen";
 import { SettingsDialog } from "./ui/Settings";
+import { ThemePanel } from "./theme/ThemePanel";
 import { UpdateLine, useUpdates } from "./ui/Updates";
 import { useReorder } from "./ui/useReorder";
 import Workbook, { type View, type WorkbookHandle } from "./Workbook";
@@ -38,6 +39,7 @@ export default function App() {
   const book = () => (handle.current?.tab === state.current.active ? handle.current.book : null);
 
   const [settings, setSettings] = useState(false);
+  const [themes, setThemes] = useState(false);
   const updates = useUpdates(async () => { await book()?.commit(); });
 
   async function show(tab: number): Promise<WorkbookHandle> {
@@ -96,6 +98,7 @@ export default function App() {
 
   async function menu(id: string) {
     if (question) return;
+    if (id === "themes") { setQuick(null); setSettings(false); setThemes(true); return; }
     if (id === "settings") { setQuick(null); setSettings(true); return; }
     if (id === "checkUpdates" || id === "restart") { setQuick(null); return id === "restart" ? updates.restart() : updates.check(); }
     if (id === "quickOpen") {
@@ -206,7 +209,8 @@ export default function App() {
         />
       )}
       <ConfirmDialog question={question} />
-      <SettingsDialog open={settings} onClose={() => setSettings(false)} />
+      <SettingsDialog open={settings} onClose={() => setSettings(false)} onThemes={() => setThemes(true)} />
+      {themes && <ThemePanel onClose={() => setThemes(false)} />}
       <QuickOpen files={quick} onAction={id => void menu(id).catch(fail)} onClose={() => setQuick(null)} onOpen={file => void (file.sheet ? book()?.openFile(file.path) : api.openExternal(file.path).catch(fail))} />
     </div>
   );

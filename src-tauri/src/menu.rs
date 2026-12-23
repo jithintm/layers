@@ -22,6 +22,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &item(app, "checkUpdates", "Check for Updates…", "")?,
                     &line()?,
                     &item(app, "settings", "Settings…", "Cmd+,")?,
+                    &item(app, "themes", "Themes…", "")?,
                     &agents,
                     &line()?,
                     &PredefinedMenuItem::services(app, None)?,
