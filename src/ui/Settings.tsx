@@ -1,15 +1,25 @@
 import { useEffect, useState } from "react";
 import { Dialog, DialogContent } from "@/registry/components/dialog/dialog";
+import SegmentedControl from "@/registry/components/segmented-control/segmented-control";
 import dusk from "../icons/layers-dusk.svg";
 import night from "../icons/layers-night.svg";
 import { api } from "../api";
 
+const THEMES = [{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }];
 const ICONS = [{ id: "dusk", name: "Dusk", image: dusk }, { id: "night", name: "Night", image: night }];
 
 export function SettingsDialog({ open, onClose }: { open: boolean; onClose(): void }) {
+  const [theme, setTheme] = useState("system");
   const [icon, setIcon] = useState("");
   const [error, setError] = useState("");
-  useEffect(() => { if (open) { setError(""); api.appIcon().then(setIcon, e => setError(String(e))); } }, [open]);
+  useEffect(() => { if (open) { setError(""); api.theme().then(setTheme, e => setError(String(e))); api.appIcon().then(setIcon, e => setError(String(e))); } }, [open]);
+
+  async function pickTheme(name: string) {
+    setTheme(name);
+    setError("");
+    try { await api.setTheme(name); }
+    catch (e) { setError(String(e)); setTheme(await api.theme()); }
+  }
 
   async function pick(id: string) {
     setIcon(id);
@@ -23,6 +33,8 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose(): vo
       {open && (
         <DialogContent title="Settings">
           <div className="stack">
+            <span>Appearance</span>
+            <SegmentedControl label="Appearance" fullWidth options={THEMES} value={theme} onValueChange={name => void pickTheme(name)} />
             <span id="app-icon">App icon</span>
             <div className="icons" role="radiogroup" aria-labelledby="app-icon">
               {ICONS.map((i, at) => (

@@ -748,6 +748,8 @@ struct Settings {
     agents: bool,
     /// Which of `icon::NAMES` is shown; empty means the first.
     icon: String,
+    /// "light" or "dark"; anything else follows the Mac.
+    theme: String,
 }
 
 fn settings_path(app: &AppHandle) -> Res<PathBuf> {
@@ -771,6 +773,37 @@ fn store_settings(app: &AppHandle, value: &Settings) -> Res<()> {
     fs::create_dir_all(path.parent().ok_or("Invalid path")?).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     files::write_atomic(&path, &bytes)
+}
+
+fn theme_name(app: &AppHandle) -> &'static str {
+    match settings(app).theme.as_str() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    }
+}
+
+/// Only this app changes: its window, menus and dialogs. The page asks macOS which one is on.
+pub fn show_theme(app: &AppHandle) {
+    app.set_theme(match theme_name(app) {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    });
+}
+
+#[tauri::command]
+pub fn theme(app: AppHandle) -> &'static str {
+    theme_name(&app)
+}
+
+#[tauri::command]
+pub fn set_theme(app: AppHandle, name: String) -> Res<()> {
+    let mut s = settings(&app);
+    s.theme = name;
+    store_settings(&app, &s)?;
+    show_theme(&app);
+    Ok(())
 }
 
 fn icon_name(app: &AppHandle) -> &'static str {

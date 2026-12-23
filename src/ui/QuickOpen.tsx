@@ -17,7 +17,7 @@ const ACTIONS: [id: string, label: string, keys: string, also: string][] = [
   ["column", "Column summary", "⌥ ⌘ I", "average total duplicates blanks"], ["rules", "Colour rules", "", "conditional formatting color highlight bars"],
   ["convert", "Text to dates or numbers", "", "convert fix"], ["replace", "Find and replace", "⌥ ⌘ F", "search"], ["filter", "Filter", "⇧ ⌘ F", ""], ["sortCustom", "Sort by columns", "⇧ ⌘ R", "order"],
   ["pasteValues", "Paste values only", "⇧ ⌘ V", "special numbers plain"], ["pasteFormats", "Paste formatting only", "⌥ ⌘ V", "special style"], ["pasteSwapped", "Paste with rows and columns swapped", "", "special transpose flip"],
-  ["settings", "Settings", "⌘ ,", "app icon dusk night preferences"], ["checkUpdates", "Check for updates", "", "version github new"], ["restart", "Restart Layers", "", "update reopen reload"],
+  ["settings", "Settings", "⌘ ,", "app icon dusk night preferences theme light dark mode appearance"], ["checkUpdates", "Check for updates", "", "version github new"], ["restart", "Restart Layers", "", "update reopen reload"],
   ["print", "Print or save as PDF", "", "paper page"], ["exportCsv", "Export as CSV", "", "save"], ["zoomIn", "Zoom in", "⌘ +", "bigger"], ["zoomOut", "Zoom out", "⌘ −", "smaller"], ["zoomReset", "Actual size", "⌘ 0", "zoom 100%"],
 ];
 

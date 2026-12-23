@@ -40,6 +40,7 @@ pub fn run() {
             app.state::<app::agent::Switch>().0.set_checked(on)?;
             app::agent::listen(app.handle().clone());
             app::start_icon(app.handle());
+            app::show_theme(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -96,6 +97,8 @@ pub fn run() {
             app::onedrive_save,
             app::restart,
             app::app_icon,
+            app::theme,
+            app::set_theme,
             app::set_app_icon,
             update::update_installed,
             update::check_update,

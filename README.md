@@ -55,9 +55,9 @@ Collapse the sidebar with its button or ⌘\\; while collapsed, move to the left
 
 Enter commits. Shift+Enter or Option+Enter adds a line inside the cell.
 
-## App icon
+## Appearance
 
-⌘, opens Settings, where you can pick the Dusk or Night icon. It changes in the Dock at once and on the app itself, so it stays after you quit and after updates.
+⌘, opens Settings. Layers follows the light or dark mode of your Mac; choose Light or Dark there to set it for Layers alone. You can also pick the Dusk or Night app icon. It changes in the Dock at once and on the app itself, so it stays after you quit and after updates.
 
 ## Updates
 

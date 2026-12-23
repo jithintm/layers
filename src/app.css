@@ -253,3 +253,5 @@ details[open] > summary { margin-bottom: 10px; }
 .icons button:hover { background: color-mix(in oklab, var(--foreground) 9%, var(--surface)); }
 .icons button[aria-checked="true"] { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 13%, transparent); }
 .icons img { width: 96px; height: 96px; }
+:root { --lift: var(--surface); }
+:root[data-theme="dark"] { --lift: oklch(36% .002 286); }
