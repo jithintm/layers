@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { FilterIcon, PaintBucketIcon, PieChartIcon, Redo02Icon, TextAlignCenterIcon, TextAlignLeftIcon, TextAlignRightIcon, TextBoldIcon, TextColorIcon, TextItalicIcon, TextStrikethroughIcon, TextUnderlineIcon, TextWrapIcon, Undo02Icon } from "@hugeicons/core-free-icons";
+import { FilterIcon, PaintBrush01Icon, PaintBucketIcon, Redo02Icon, SigmaIcon, Sorting05Icon, TextAlignCenterIcon, TextAlignLeftIcon, TextAlignRightIcon, TextBoldIcon, TextColorIcon, TextItalicIcon, TextStrikethroughIcon, TextUnderlineIcon, TextWrapIcon, Undo02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/registry/lib/icons";
 import { Pick } from "./Pick";
 import { Button } from "@/registry/components/button/button";
@@ -31,7 +31,11 @@ interface Props {
   filtering: boolean;
   onFilter(): void;
   onCustomSort(): void;
-  onChart(): void;
+  painting: boolean;
+  /** Picks up the look of the selection; `keep` paints until it is turned off. */
+  onPaint(keep: boolean): void;
+  onSum(op: string): void;
+  insertItems: DropdownItem[];
   onUndo(): void;
   onRedo(): void;
 }
@@ -81,6 +85,9 @@ export function Toolbar(p: Props) {
       <DropdownMenu label="File" items={p.fileItems} />
       <Tool tip="Undo (⌘Z)" disabled={!p.canUndo} onClick={p.onUndo}><Icon icon={Undo02Icon} size={16} /></Tool>
       <Tool tip="Redo (⇧⌘Z)" disabled={!p.canRedo} onClick={p.onRedo}><Icon icon={Redo02Icon} size={16} /></Tool>
+      <Tooltip content={p.painting ? "Stop painting (Esc)" : "Copy this look onto other cells. Double-click to paint many."} side="bottom">
+        <Button variant={p.painting ? "secondary" : "ghost"} size="sm" aria-label="Copy the look" aria-pressed={p.painting} onClick={() => p.onPaint(false)} onDoubleClick={() => p.onPaint(true)}><Icon icon={PaintBrush01Icon} size={16} /></Button>
+      </Tooltip>
       <span className="divider" />
       <Pick label="Number format" className="pick-format" value={NUMBER_FORMATS.some(([, v]) => v === format) ? format : ""} placeholder="Custom"
         options={NUMBER_FORMATS.map(([label, value]) => ({ label, value }))} onChange={v => p.onStyle("num_fmt", v)} />
@@ -101,12 +108,12 @@ export function Toolbar(p: Props) {
       <Swatches label="Text color" glyph={<Icon icon={TextColorIcon} size={16} />} current={s?.font.color} onPick={c => p.onStyle("font.color", c)} />
       <Swatches label="Fill color" glyph={<Icon icon={PaintBucketIcon} size={16} />} current={s?.fill.color} onPick={c => p.onStyle("fill.color", c)} />
       <span className="divider" />
-      <ToggleGroup label="Alignment" size="sm" value={align} onValueChange={v => p.onStyle("alignment.horizontal", v)}>
-        <ToggleGroupItem value="left" label="Align left"><Icon icon={TextAlignLeftIcon} size={16} /></ToggleGroupItem>
-        <ToggleGroupItem value="center" label="Align center"><Icon icon={TextAlignCenterIcon} size={16} /></ToggleGroupItem>
-        <ToggleGroupItem value="right" label="Align right"><Icon icon={TextAlignRightIcon} size={16} /></ToggleGroupItem>
-      </ToggleGroup>
-      <Tool tip="Wrap text" onClick={() => p.onStyle("alignment.wrap_text", String(!s?.alignment?.wrap_text))}><Icon icon={TextWrapIcon} size={16} /></Tool>
+      <span className="icon-menu" title="Alignment and wrapping"><DropdownMenu label="Align" icon={<Icon icon={align === "center" ? TextAlignCenterIcon : align === "right" ? TextAlignRightIcon : TextAlignLeftIcon} size={16} />} items={[
+        { label: "Left", icon: <Icon icon={TextAlignLeftIcon} size={16} />, onSelect: () => p.onStyle("alignment.horizontal", "left") },
+        { label: "Center", icon: <Icon icon={TextAlignCenterIcon} size={16} />, onSelect: () => p.onStyle("alignment.horizontal", "center") },
+        { label: "Right", icon: <Icon icon={TextAlignRightIcon} size={16} />, onSelect: () => p.onStyle("alignment.horizontal", "right") },
+        { label: s?.alignment?.wrap_text ? "Stop wrapping text" : "Wrap text", separatorBefore: true, icon: <Icon icon={TextWrapIcon} size={16} />, onSelect: () => p.onStyle("alignment.wrap_text", String(!s?.alignment?.wrap_text)) },
+      ]} /></span>
       <DropdownMenu label="Cells" items={[
         { label: "All borders", onSelect: () => p.onBorder("All") },
         { label: "Outer border", onSelect: () => p.onBorder("Outer") },
@@ -118,12 +125,16 @@ export function Toolbar(p: Props) {
       ]} />
       <span className="divider" />
       <Tool tip={p.filtering ? "Remove filter (⇧⌘F)" : "Filter (⇧⌘F)"} pressed={p.filtering} onClick={p.onFilter}><Icon icon={FilterIcon} size={16} /></Tool>
-      <Tool tip="Chart (⇧⌘C)" onClick={p.onChart}><Icon icon={PieChartIcon} size={16} /></Tool>
-      <DropdownMenu label="Sort" items={[
+      <span className="icon-menu" title="Sum, average and more"><DropdownMenu label="Sum" icon={<Icon icon={SigmaIcon} size={16} />} items={[
+        { label: "Sum", onSelect: () => p.onSum("sum") }, { label: "Average", onSelect: () => p.onSum("average") }, { label: "Count numbers", onSelect: () => p.onSum("count") },
+        { label: "Smallest", onSelect: () => p.onSum("min") }, { label: "Largest", onSelect: () => p.onSum("max") },
+      ]} /></span>
+      <DropdownMenu label="Insert" items={p.insertItems} />
+      <span className="icon-menu" title="Sort"><DropdownMenu label="Sort" icon={<Icon icon={Sorting05Icon} size={16} />} items={[
         { label: "A → Z, smallest first", onSelect: () => p.onSort(true) },
         { label: "Z → A, largest first", onSelect: () => p.onSort(false) },
         { label: "Sort by columns…", separatorBefore: true, onSelect: p.onCustomSort },
-      ]} />
+      ]} /></span>
     </div>
   );
 }

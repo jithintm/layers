@@ -10,7 +10,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::doc::{Doc, Edit, Range, Res};
-use crate::extras::{Choice, Extras};
+use crate::extras::Choice;
+use crate::versions::Versions;
 use crate::files::{self, Loaded};
 use crate::onedrive::{Client, Endpoints, Item, Keychain, Target};
 use crate::recovery::{Entry, Head, Last, Store};
@@ -25,14 +26,6 @@ struct Remote {
     etag: String,
 }
 
-/// Nothing when the file has none, or when they can't be read: they still stay in the file.
-fn extras(original: Option<&[u8]>, warnings: &[String]) -> Option<Extras> {
-    if !warnings.iter().any(|w| w == "comments" || w == "data validation") {
-        return None;
-    }
-    Extras::read(original?).ok().filter(|e| !e.is_empty())
-}
-
 struct Session {
     doc: Doc,
     name: String,
@@ -43,8 +36,6 @@ struct Session {
     stamp: Option<Stamp>,
     /// The file as it was opened. Saving changes only the edited parts of it.
     original: Option<Arc<Vec<u8>>>,
-    /// Comments and dropdown lists in it, which the engine does not hold.
-    extras: Option<Extras>,
     /// Why the last save could not do that.
     refused: Option<String>,
     /// Brought back after Layers stopped without saving, and not yet answered.
@@ -55,6 +46,10 @@ struct Session {
     copied: (u64, u64),
     /// The user has a cell open for typing.
     editing: bool,
+    /// The last revision looked at for saving by itself, when that was, and one that could not be.
+    quiet: (u64, Option<std::time::Instant>, u64),
+    /// The file on disk was last written without the user asking.
+    auto: bool,
     /// The revision an agent's last change produced, and how many of its changes are on top.
     agent: (u64, u32),
 }
@@ -77,12 +72,13 @@ impl Session {
             save_in_place: true,
             stamp: None,
             original: None,
-            extras: None,
             refused: None,
             recovered: false,
             charts: Value::Null,
             copied: (0, 0),
             editing: false,
+            quiet: (0, None, 0),
+            auto: false,
             agent: (0, 0),
         })
     }
@@ -93,7 +89,6 @@ impl Session {
         path: Option<PathBuf>,
         remote: Option<Remote>,
     ) -> Session {
-        let extras = extras(loaded.original.as_deref(), &loaded.warnings);
         Session {
             stamp: path.as_deref().and_then(stamp),
             doc: loaded.doc,
@@ -102,37 +97,26 @@ impl Session {
             remote,
             warnings: loaded.warnings,
             save_in_place: loaded.save_in_place,
-            extras,
             original: loaded.original.map(Arc::new),
             refused: None,
             recovered: false,
             charts: Value::Null,
             copied: (0, 0),
             editing: false,
+            quiet: (0, None, 0),
+            auto: false,
             agent: (0, 0),
         }
     }
 
-    /// The shape of a sheet, with its comments and the cells that have a list.
+    /// The shape of a sheet, with what it holds besides its cells.
     fn layout(&self, sheet: u32) -> Res<Value> {
         let mut layout = self.doc.layout(sheet)?;
-        let (comments, lists) = match &self.extras {
-            // The sheet matters more: it must show even if these cannot be placed.
-            Some(extras) => extras
-                .view(&self.doc, sheet)
-                .unwrap_or_else(|_| (json!([]), json!([]))),
-            None => (json!([]), json!([])),
-        };
-        layout["comments"] = comments;
-        layout["lists"] = lists;
-        Ok(layout)
-    }
-
-    fn choices(&self, sheet: u32, r: i32, c: i32) -> Res<Vec<Choice>> {
-        match &self.extras {
-            Some(extras) => extras.choices(&self.doc, sheet, r, c),
-            None => Ok(Vec::new()),
+        if let (Some(to), Value::Object(extra)) = (layout.as_object_mut(), self.doc.extra_view(sheet)?) {
+            to.extend(extra);
         }
+        layout["links"] = json!(self.doc.links(sheet)?);
+        Ok(layout)
     }
 
     fn untouched(&self) -> bool {
@@ -191,6 +175,17 @@ impl Session {
         Ok((files::to_bytes(&self.doc, name, sheet)?, false))
     }
 
+    /// Whether this may be saved over its file without asking. Never when anything could be lost.
+    fn may_autosave(&self) -> bool {
+        self.path.is_some()
+            && self.remote.is_none()
+            && self.doc.dirty()
+            && !self.recovered
+            && !self.editing
+            && files::extension(&self.name) == "xlsx"
+            && (self.keeps() || (self.original.is_none() && self.save_in_place))
+    }
+
     fn saved(&mut self, name: String, revision: u64, kept: bool) {
         self.name = name;
         self.doc.saved_revision = revision;
@@ -199,7 +194,6 @@ impl Session {
             self.warnings.clear();
             self.save_in_place = true;
             self.original = None;
-            self.extras = None;
             self.refused = None;
         }
     }
@@ -224,13 +218,25 @@ impl Session {
             original: self.original.is_some(),
             rescued: self.recovered,
             clean: !self.doc.dirty(),
+            extra: Some(self.doc.extra().to_vec()),
         }
     }
 
     fn recover(head: Head, doc: Doc, original: Option<Vec<u8>>) -> Session {
-        let extras = extras(original.as_deref(), &head.warnings);
+        let mut doc = doc;
+        match (head.extra, &original) {
+            (Some(extra), _) => doc.set_extra(extra),
+            // A copy an older Layers made: read them from the file and follow what was done since.
+            (None, Some(bytes)) => {
+                let mut extra = crate::extras::read(bytes).unwrap_or_default();
+                for op in &head.log {
+                    crate::extras::follow(&mut extra, op);
+                }
+                doc.set_extra(extra);
+            }
+            _ => {}
+        }
         Session {
-            extras,
             doc,
             name: head.name,
             path: head.path,
@@ -244,6 +250,8 @@ impl Session {
             charts: head.charts,
             copied: (0, 0),
             editing: false,
+            quiet: (0, None, 0),
+            auto: false,
             agent: (0, 0),
         }
     }
@@ -261,6 +269,8 @@ struct Tabs {
     next: u32,
     /// Copies from an earlier run, and the tabs they were opened in.
     left: Vec<(String, u32)>,
+    /// Where the versions that saving replaces are kept.
+    versions: Option<Versions>,
 }
 
 impl Tabs {
@@ -369,6 +379,12 @@ impl Tabs {
         } else {
             s.warnings.clone()
         };
+        if let Some(versions) = self.versions.as_ref().filter(|_| target.exists()) {
+            // Saving matters more than the version it replaces.
+            if let Err(e) = versions.keep(&real) {
+                eprintln!("Could not keep the earlier version: {e}");
+            }
+        }
         files::write_atomic(&target, &bytes)?;
         if s.is_export(&name) {
             return Ok(json!({ "status": "exported", "info": s.info() }));
@@ -377,6 +393,7 @@ impl Tabs {
         s.stamp = stamp(&path);
         s.path = Some(path);
         s.remote = None;
+        s.auto = false;
         s.saved(name, revision, kept);
         Ok(json!({ "status": "saved", "info": s.info(), "lost": lost }))
     }
@@ -526,6 +543,111 @@ pub struct App {
     /// Held while copies are written, so an older one never lands on a newer one.
     copying: Mutex<()>,
     restarting: std::sync::atomic::AtomicBool,
+    autosave: std::sync::atomic::AtomicBool,
+}
+
+fn versions_of(app: &AppHandle) -> Option<Versions> {
+    Some(Versions::at(app.path().app_data_dir().ok()?.join("Versions")))
+}
+
+/// How long nothing must change before a file saves itself.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Saves files the user has stopped changing. Returns the tabs that were saved.
+/// The slow part works on a copy, so typing never waits for it.
+fn save_quiet(tabs: &Mutex<Tabs>, versions: &Versions, quiet: std::time::Duration) -> Vec<u32> {
+    let mut work = Vec::new();
+    for (id, s) in &mut lock(tabs).sessions {
+        let revision = s.doc.revision;
+        if s.quiet.0 != revision {
+            s.quiet = (revision, Some(std::time::Instant::now()), s.quiet.2);
+        }
+        let settled = s.quiet.1.is_some_and(|t| t.elapsed() >= quiet);
+        // A file changed by something else is left for the user to decide about.
+        let same = s.path.as_deref().and_then(stamp) == s.stamp && s.stamp.is_some();
+        if settled && same && s.quiet.2 != revision && s.may_autosave() {
+            work.push((*id, revision, s.head(), s.doc.model.to_bytes(), s.original.clone()));
+        }
+    }
+    let mut done = Vec::new();
+    for (id, revision, head, model, original) in work {
+        let rendered = Doc::restore(&model, head.log.clone()).and_then(|doc| {
+            let mut copy = Session::recover(head, doc, original.as_deref().cloned());
+            let name = copy.name.clone();
+            let whole = original.is_none();
+            copy.render(&name, 0).and_then(|(bytes, kept)| if kept || whole { Ok((bytes, kept)) } else { Err("not everything would be kept".into()) })
+        });
+        let mut tabs = lock(tabs);
+        let Some(s) = tabs.sessions.get_mut(&id) else { continue };
+        let Some(path) = s.path.clone() else { continue };
+        let (bytes, kept) = match rendered {
+            Ok(done) => done,
+            Err(_) => {
+                // Saving by hand says why. Tried again after the next change.
+                s.quiet.2 = revision;
+                continue;
+            }
+        };
+        // Saved, moved or changed while the copy was being made.
+        if s.stamp != stamp(&path) || !s.may_autosave() {
+            continue;
+        }
+        let recent = versions.list(&path).first().is_some_and(|v| {
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).is_ok_and(|now| (now.as_millis() as u64) < v.when + crate::versions::APART)
+        });
+        // Without the version it replaces, it does not write over a file nobody asked it to.
+        if !(s.auto && recent) && versions.keep(&path).is_err() {
+            s.quiet.2 = revision;
+            continue;
+        }
+        if files::write_atomic(&path, &bytes).is_err() {
+            s.quiet.2 = revision;
+            continue;
+        }
+        s.stamp = stamp(&path);
+        s.auto = true;
+        let name = s.name.clone();
+        s.saved(name, revision, kept);
+        done.push(id);
+    }
+    done
+}
+
+#[tauri::command]
+pub fn autosave(app: AppHandle) -> bool {
+    settings(&app).autosave
+}
+
+#[tauri::command]
+pub fn set_autosave(handle: AppHandle, app: State<App>, on: bool) -> Res<()> {
+    let mut all = settings(&handle);
+    all.autosave = on;
+    store_settings(&handle, &all)?;
+    app.autosave.store(on, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn versions(tab: u32, handle: AppHandle, app: State<App>) -> Res<Vec<crate::versions::Version>> {
+    let path = with(&app, tab, |s| Ok(s.path.clone()))?;
+    Ok(path.zip(versions_of(&handle)).map(|(p, v)| v.list(&p)).unwrap_or_default())
+}
+
+/// Opens an earlier version as a copy in a new tab. The file itself is not touched.
+#[tauri::command(async)]
+pub fn open_version(tab: u32, handle: AppHandle, app: State<App>, id: String) -> Res<()> {
+    let path = with(&app, tab, |s| Ok(s.path.clone()))?.ok_or("This workbook has no file yet.")?;
+    let (when, bytes) = versions_of(&handle).ok_or("Earlier versions can't be read.")?.read(&path, &id)?;
+    present(&handle, None, version_session(&path, when, &bytes)?);
+    Ok(())
+}
+
+fn version_session(path: &Path, when: u64, bytes: &[u8]) -> Res<Session> {
+    let loaded = files::open_bytes(&file_name(path), bytes)?;
+    let at = chrono::DateTime::from_timestamp_millis(when as i64).ok_or("That version is damaged.")?;
+    let at = at.with_timezone(&chrono::Local).format("%-d %b %H.%M");
+    let stem = path.file_stem().map_or("Workbook".into(), |s| s.to_string_lossy());
+    Ok(Session::from(loaded, format!("{stem} ({at}).{}", files::extension(&file_name(path))), None, None))
 }
 
 /// Writes down every tab and all unsaved work, for the Layers that opens next.
@@ -646,12 +768,14 @@ fn begin(handle: &AppHandle) {
         let dir = handle.path().app_data_dir().ok()?.join("Recovery");
         let store = Store::open(dir)?;
         lock(&app.tabs).restore(&store);
+        lock(&app.tabs).versions = versions_of(handle);
         let mut tabs = lock(&app.tabs);
         for s in tabs.sessions.values_mut() {
             if let (Some(path), true) = (&s.path, s.charts.is_null()) {
                 s.charts = saved_charts(handle).remove(&path.to_string_lossy().into_owned()).unwrap_or_default();
             }
         }
+        app.autosave.store(settings(handle).autosave, std::sync::atomic::Ordering::SeqCst);
         let handle = handle.clone();
         std::thread::spawn(move || {
             let mut last = Last::default();
@@ -660,6 +784,14 @@ fn begin(handle: &AppHandle) {
                 let app = handle.state::<App>();
                 if let Some(Some(store)) = app.store.get() {
                     copy_unsaved(&app, store, &mut last);
+                }
+                let on = |flag: &std::sync::atomic::AtomicBool| flag.load(std::sync::atomic::Ordering::SeqCst);
+                if on(&app.autosave) && !on(&app.restarting) {
+                    if let Some(versions) = versions_of(&handle) {
+                        for tab in save_quiet(&app.tabs, &versions, QUIET) {
+                            let _ = handle.emit_to("main", "saved", tab);
+                        }
+                    }
                 }
             }
         });
@@ -750,6 +882,8 @@ struct Settings {
     icon: String,
     /// "light" or "dark"; anything else follows the Mac.
     theme: String,
+    /// Saves files by itself a moment after they change. Off unless the user turns it on.
+    autosave: bool,
 }
 
 fn settings_path(app: &AppHandle) -> Res<PathBuf> {
@@ -975,7 +1109,7 @@ pub fn layout(tab: u32, app: State<App>, sheet: u32) -> Res<Value> {
 
 #[tauri::command]
 pub fn choices(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<Vec<Choice>> {
-    with(&app, tab, |s| s.choices(sheet, r, c))
+    with(&app, tab, |s| s.doc.choices(sheet, r, c))
 }
 
 /// Read here because a web page asking for the clipboard makes macOS show a prompt.
@@ -1071,8 +1205,23 @@ fn chart_rows(doc: &Doc, chart: Chart) -> Res<Value> {
 
 /// Puts a summary on a new sheet and returns the sheet's name.
 #[tauri::command(async)]
-pub fn add_summary(tab: u32, app: State<App>, rows: Vec<Vec<Value>>) -> Res<String> {
-    with(&app, tab, |s| summary_sheet(&mut s.doc, rows))
+pub fn add_summary(tab: u32, app: State<App>, rows: Vec<Vec<Value>>, figure: Option<(String, String)>) -> Res<String> {
+    with(&app, tab, |s| summary_with(&mut s.doc, rows, figure))
+}
+
+/// A sheet of numbers, with a chart of them beside it if one is asked for. One step to undo.
+fn summary_with(doc: &mut Doc, rows: Vec<Vec<Value>>, figure: Option<(String, String)>) -> Res<String> {
+    let (mark, last) = (doc.mark(), rows.len() as i32);
+    let name = summary_sheet(doc, rows)?;
+    if let Some((kind, title)) = figure {
+        let sheet = doc.sheets().len() as u32 - 1;
+        if let Err(e) = doc.add_figure(sheet, 2, 4, &kind, &title, Range { sheet, r0: 1, c0: 1, r1: last, c1: 2 }) {
+            doc.back_to(mark)?;
+            return Err(e);
+        }
+        doc.join(mark);
+    }
+    Ok(name)
 }
 
 fn summary_sheet(doc: &mut Doc, rows: Vec<Vec<Value>>) -> Res<String> {
@@ -1198,8 +1347,8 @@ pub fn place(tab: u32, app: State<App>, sheet: u32, text: String) -> Res<Range> 
 }
 
 #[tauri::command]
-pub fn auto_sum(tab: u32, app: State<App>, range: Range) -> Res<Vec<(u32, i32, i32, String)>> {
-    with(&app, tab, |s| s.doc.auto_sum(range))
+pub fn auto_sum(tab: u32, app: State<App>, range: Range, op: String) -> Res<Vec<(u32, i32, i32, String)>> {
+    with(&app, tab, |s| s.doc.auto_sum(range, &op))
 }
 
 #[tauri::command(async)]
@@ -1235,6 +1384,53 @@ pub fn edit(tab: u32, app: State<App>, edit: Edit) -> Res<Value> {
         s.doc.apply(edit)?;
         Ok(s.info())
     })
+}
+
+/// Types into a cell, or says why a rule on it does not allow that.
+#[tauri::command(async)]
+pub fn try_input(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32, value: String) -> Res<Value> {
+    with(&app, tab, |s| {
+        let refused = s.doc.try_input(sheet, r, c, &value)?;
+        Ok(json!({ "refused": refused, "info": s.info() }))
+    })
+}
+
+#[tauri::command]
+pub fn check_at(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<Value> {
+    with(&app, tab, |s| Ok(s.doc.check_at(sheet, r, c)))
+}
+
+#[tauri::command(async)]
+pub fn completions(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32, typed: String) -> Res<Vec<String>> {
+    with(&app, tab, |s| s.doc.completions(sheet, r, c, &typed))
+}
+
+#[tauri::command]
+pub fn names(tab: u32, app: State<App>) -> Res<Vec<Value>> {
+    with(&app, tab, |s| Ok(s.doc.names()))
+}
+
+#[tauri::command(async)]
+pub fn pivot_source(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<Value> {
+    with(&app, tab, |s| Ok(json!(s.doc.pivot_source(sheet, r, c)?)))
+}
+
+#[tauri::command(async)]
+pub fn pivot_values(tab: u32, app: State<App>, range: Range, name: String) -> Res<Value> {
+    with(&app, tab, |s| s.doc.pivot_values(range, &name))
+}
+
+#[tauri::command(async)]
+pub fn pivot_stale(tab: u32, app: State<App>, sheet: u32) -> Res<bool> {
+    with(&app, tab, |s| s.doc.pivot_stale(sheet))
+}
+
+/// Opens a link from a cell in the browser or the mail app. Nothing else is ever opened.
+#[tauri::command]
+pub fn open_link(handle: AppHandle, to: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let to = crate::adds::web(&to)?;
+    handle.opener().open_url(to, None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]

@@ -13,6 +13,10 @@ interface Props {
 }
 
 const ACTIONS: [id: string, label: string, keys: string, also: string][] = [
+  ["pivot", "Summary table", "", "pivot group totals crosstab"], ["subtotals", "Subtotals", "", "group outline"], ["figure", "Chart on the sheet", "", "graph excel file insert"], ["trends", "Trend lines in cells", "", "sparklines small charts"],
+  ["checks", "Dropdown list and rules", "", "data validation choices allowed"], ["comment", "Comment", "⇧ F2", "note"], ["link", "Link", "⌘ K", "hyperlink web address"], ["names", "Names", "", "named ranges define"],
+  ["painter", "Copy the look onto other cells", "", "format painter brush"], ["group", "Group rows", "", "outline fold"], ["ungroup", "Ungroup rows", "", "outline"], ["foldAll", "Fold all groups", "", "collapse"], ["openAll", "Open all groups", "", "expand"],
+  ["versions", "Earlier versions and autosave", "", "history backup restore save itself"], ["average", "Average", "", "autosum mean"], ["max", "Largest", "", "autosum maximum"], ["min", "Smallest", "", "autosum minimum"],
   ["autoSum", "AutoSum", "⌥ ⌘ T", "total add sum"], ["chart", "Make a chart", "⇧ ⌘ C", "graph pie bar line"], ["charts", "Show charts beside the sheet", "", "graph live"],
   ["column", "Column summary", "⌥ ⌘ I", "average total duplicates blanks"], ["rules", "Colour rules", "", "conditional formatting color highlight bars"],
   ["convert", "Text to dates or numbers", "", "convert fix"], ["replace", "Find and replace", "⌥ ⌘ F", "search"], ["filter", "Filter", "⇧ ⌘ F", ""], ["sortCustom", "Sort by columns", "⇧ ⌘ R", "order"],

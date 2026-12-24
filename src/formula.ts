@@ -79,7 +79,7 @@ export function typing(text: string, caret: number): { start: number; word: stri
   if (!text.startsWith("=") || /^[\p{L}\p{N}_.(!]/u.test(text.slice(caret))) return null;
   let word = "", start = 0;
   for (const m of text.slice(0, caret).matchAll(TOKEN)) { word = m[0]; start = m.index; }
-  return /^[A-Za-z][A-Za-z0-9.]*$/.test(word) ? { start, word: word.toUpperCase() } : null;
+  return /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(word) ? { start, word: word.toUpperCase() } : null;
 }
 
 export function suggestions(word: string) {

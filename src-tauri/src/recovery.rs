@@ -32,6 +32,9 @@ pub struct Head {
     /// Nothing was unsaved; the copy only stands in for a file that is not on this Mac.
     #[serde(default)]
     pub clean: bool,
+    /// What the sheets hold besides their cells. Copies from before 0.4 have none.
+    #[serde(default)]
+    pub extra: Option<Vec<crate::extras::Extra>>,
 }
 
 /// One tab to open next time.
@@ -165,7 +168,7 @@ impl Store {
 }
 
 /// Only this user can read the copies.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))

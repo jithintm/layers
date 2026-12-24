@@ -15,19 +15,19 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_POINTS: usize = 10_000;
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Node {
-    pub(crate) name: String,
-    pub(crate) qualified: String,
-    pub(crate) attrs: HashMap<String, String>,
-    pub(crate) text: String,
-    pub(crate) children: Vec<Node>,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) open_end: usize,
-    pub(crate) close: usize,
+pub struct Node {
+    pub name: String,
+    pub qualified: String,
+    pub attrs: HashMap<String, String>,
+    pub text: String,
+    pub children: Vec<Node>,
+    pub start: usize,
+    pub end: usize,
+    pub open_end: usize,
+    pub close: usize,
 }
 impl Node {
-    pub(crate) fn child(&self, name: &str) -> Option<&Node> {
+    pub fn child(&self, name: &str) -> Option<&Node> {
         self.children.iter().find(|n| n.name == name)
     }
     fn descendants<'a>(&'a self, name: &str, out: &mut Vec<&'a Node>) {
@@ -38,25 +38,25 @@ impl Node {
             c.descendants(name, out);
         }
     }
-    pub(crate) fn all(&self, name: &str) -> Vec<&Node> {
+    pub fn all(&self, name: &str) -> Vec<&Node> {
         let mut v = vec![];
         self.descendants(name, &mut v);
         v
     }
-    pub(crate) fn first(&self, name: &str) -> Option<&Node> {
+    pub fn first(&self, name: &str) -> Option<&Node> {
         if self.name == name {
             return Some(self);
         }
         self.children.iter().find_map(|c| c.first(name))
     }
-    pub(crate) fn val(&self) -> Option<&str> {
+    pub fn val(&self) -> Option<&str> {
         self.attrs.get("val").map(String::as_str)
     }
     fn number(&self) -> f64 {
         self.text.parse().unwrap_or(0.)
     }
 }
-pub(crate) fn tree(xml: &[u8]) -> Result<Node, PatchError> {
+pub fn tree(xml: &[u8]) -> Result<Node, PatchError> {
     // quick-xml excludes a UTF-8 BOM from buffer_position. Keep replacement
     // offsets in the original part's byte coordinates.
     let bom = if xml.starts_with(&[0xef, 0xbb, 0xbf]) {
@@ -154,14 +154,14 @@ pub fn resolve(source: &str, target: &str) -> String {
     }
     parts.join("/")
 }
-pub(crate) fn rels_path(source: &str) -> String {
+pub fn rels_path(source: &str) -> String {
     let (dir, file) = source
         .rsplit_once('/')
         .map(|(d, f)| (format!("{d}/"), f))
         .unwrap_or((String::new(), source));
     format!("{dir}_rels/{file}.rels")
 }
-pub(crate) fn relationships(
+pub fn relationships(
     store: &mut PartStore,
     source: &str,
 ) -> Result<Vec<(String, String, String)>, PatchError> {
@@ -187,7 +187,7 @@ pub(crate) fn relationships(
         })
         .collect())
 }
-pub(crate) fn sheets(store: &mut PartStore) -> Result<Vec<(String, String)>, PatchError> {
+pub fn sheets(store: &mut PartStore) -> Result<Vec<(String, String)>, PatchError> {
     let wb = relationships(store, "")?
         .into_iter()
         .find(|(_, t, _)| t == "officeDocument")
@@ -412,11 +412,11 @@ fn chart(
     // or stacked to 100%), and the two in one chart, with a second value
     // axis. Everything else stays in the package and is named, not drawn.
     let mut unsupported = None;
-    if plots.is_empty() || plots.iter().any(|p| !matches!(p.name.as_str(), "lineChart" | "barChart")) {
+    if plots.is_empty() || plots.iter().any(|p| !matches!(p.name.as_str(), "lineChart" | "barChart" | "pieChart" | "doughnutChart" | "areaChart")) {
         unsupported = Some("This chart type is preserved but not displayed yet.".into());
     }
     if plots.iter().any(|p| {
-        p.name == "lineChart" && p.child("grouping").and_then(Node::val).is_some_and(|v| v != "standard")
+        (p.name == "lineChart" || p.name == "areaChart") && p.child("grouping").and_then(Node::val).is_some_and(|v| v != "standard")
     }) {
         unsupported = Some("Stacked lines are not displayed yet.".into());
     }
@@ -546,7 +546,13 @@ fn chart(
                         .and_then(|n| n.first("symbol"))
                         .and_then(Node::val)
                         .is_some_and(|v| v != "none"),
-                kind: if is_bar { "bar" } else { "line" }.into(),
+                kind: match p.name.as_str() {
+                    "barChart" => "bar",
+                    "pieChart" | "doughnutChart" => "pie",
+                    "areaChart" => "area",
+                    _ => "line",
+                }
+                .into(),
                 secondary: on_second,
                 smooth: !is_bar && s.child("smooth").and_then(Node::val) == Some("1"),
                 format: val
@@ -1044,7 +1050,7 @@ pub fn chart_parts(store: &mut PartStore) -> Result<Vec<String>, PatchError> {
         .collect())
 }
 
-pub(crate) fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

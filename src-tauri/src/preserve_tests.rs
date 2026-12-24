@@ -28,9 +28,12 @@ fn sheet(bytes: &[u8], n: u32) -> String {
 
 /// Everything Layers does not draw is still there, byte for byte.
 fn kept(bytes: &[u8]) {
+    kept_but(bytes, "nothing else");
+}
+fn kept_but(bytes: &[u8], changed: &str) {
     for name in names(RICH) {
         let carried = ["drawings/drawing", "media/", "comments", "vmlDrawing", "theme/", "docProps"];
-        if carried.iter().any(|k| name.contains(k)) {
+        if carried.iter().any(|k| name.contains(k)) && !name.contains(changed) {
             assert!(part(bytes, &name) == part(RICH, &name), "{name} changed");
         }
     }
@@ -111,7 +114,13 @@ fn row_column_and_sheet_changes_carry_everything_along() {
 fn sorting_and_repeated_saves_work() {
     let mut d = import("rich.xlsx", RICH).unwrap();
     d.sort(range(1, 1, 6, 5), &[SortKey { column: 3, ascending: false }], true).unwrap();
-    kept(&save(RICH, "rich.xlsx", &d).unwrap());
+    // Comments go with their rows, and nothing else in the file moves.
+    let had: Vec<String> = import("rich.xlsx", RICH).unwrap().extra()[0].notes.iter().map(|n| n.text.clone()).collect();
+    let saved = save(RICH, "rich.xlsx", &d).unwrap();
+    kept_but(&saved, "omment");
+    let back = import("rich.xlsx", &saved).unwrap();
+    assert_eq!(back.extra()[0].notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>(), had);
+    assert_eq!(back.extra()[0].notes[0].at, d.extra()[0].notes[0].at);
     assert_eq!(d.rules(0).unwrap().as_array().unwrap().len(), 1);
     d.set_input(0, 2, 4, "1").unwrap();
     d.undo().unwrap();

@@ -34,14 +34,29 @@ Layers was called Sheaf until 0.2.0. Its settings and recovery copies still use 
 | xls, xlsb | values and formulas, no formatting | as xlsx |
 | ods | values only | as xlsx |
 
-Saving an xlsx file changes only the parts you edited, so charts and images made in Excel stay in the file even though Layers does not show them. Comments and dropdown lists made in Excel stay too, and you can use them: a blue corner marks a comment (point at it, or ⇧F2), and a cell with a list has an arrow (or ⌥↓). Layers cannot add or change either, and does not stop you typing something that is not on the list. The result is read back and checked before it replaces the original. If an edit makes that impossible, Layers says what would be lost and asks first. Macros are not kept.
+Saving an xlsx file changes only the parts you edited, so images and anything else Layers does not show stay in the file. The result is read back and checked before it replaces the original. If an edit makes that impossible, Layers says what would be lost and asks first. Macros are not kept.
 
 ## Tabs
 
 Every workbook opens as a tab in one window, listed in a sidebar. There is no title bar.
-Drag a tab to reorder it. If Layers quits unexpectedly, your open tabs and unsaved changes come back next time; the file itself is never written without a save.
+Drag a tab to reorder it. If Layers quits unexpectedly, your open tabs and unsaved changes come back next time; the file itself is not written without a save, unless you turn on Save by itself.
 Collapse the sidebar with its button or ⌘\\; while collapsed, move to the left edge to peek at it.
 ⌘T or ⌘N new tab, ⌘W close tab, ⇧⌘W close window, ⌃Tab / ⌃⇧Tab next and previous, ⌘1–⌘9 jump to a tab.
+
+## Insert
+
+The Insert button, and the Insert menu, add these. Each is one ⌘Z and is saved in the xlsx file.
+
+- **Summary table**: drag column names to group and total a table, down the side and across the top. It goes on its own sheet. When the table changes, a line above the summary offers to refresh it. Other apps see plain numbers, not a PivotTable, and PivotTables made in Excel can't be changed here.
+- **Subtotals** and **groups**: a total under each group, and arrows beside the row numbers to fold rows.
+- **Charts on the sheet**: column, bar, line and pie. Charts made in Excel show where Excel put them; kinds Layers can't draw show as an empty frame and stay in the file.
+- **Trend lines**: small charts inside cells.
+- **Dropdown lists and rules**: what may be typed in a cell. Anything else is refused, or asked about.
+- **Comments** (⇧F2), **links** (⌘K; ⌘-click opens one, only web and mail addresses) and **names** for ranges. Typing a new name in the address box names the selection. Conversations made in Excel can be read, not changed.
+
+## Saving by itself and earlier versions
+
+Each save first keeps the version it replaces, up to 30 for a file and 500 MB in all, in a private folder on this Mac. File, Earlier Versions opens one as a copy. Save by itself, in Settings, is off until you turn it on. It saves an xlsx file a few seconds after the last change, and never when something would be lost, when the file changed on disk, or for files from OneDrive sign-in.
 
 ## Keys
 
@@ -51,7 +66,7 @@ Collapse the sidebar with its button or ⌘\\; while collapsed, move to the left
 
 ⌘ with an arrow key jumps to the edge of the data. The address box takes a cell, a range, a sheet name or `Sheet!A1`. ⌘= and ⌘- zoom, ⌘0 resets.
 
-⌘F finds and ⌥⌘F replaces, in one sheet or all of them. ⌥⌘T adds a total. Click a total in the bottom bar to copy it. Typing a formula shows matching functions, and colours the cells it uses.
+⌘F finds and ⌥⌘F replaces, in one sheet or all of them. ⌥⌘T adds a total; the Σ button also has average, count, smallest and largest. The brush copies a look onto other cells; double-click it to paint many. Typing text offers entries already in the column: Enter takes the grey ending, Backspace drops it. Click a total in the bottom bar to copy it. Typing a formula shows matching functions, names and sheets, and colours the cells it uses.
 
 ⌥⌘I shows a summary of the selected column. A small wand on a column heading means it has dates or numbers stored as text; click it to preview and fix them. Colour rules, in the right-click menu, show on the sheet while you choose them. ⌥⌘P prints.
 
@@ -77,7 +92,7 @@ To publish: raise `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.tom
 
 ## Charts
 
-⇧⌘C, or the pie button, opens the chart screen. Layers finds the tables in the workbook; tick one, or several to add them together by matching headings. Choose what to show, what to group by (dates can be grouped by day, month or year), and pie, bars or line. Copy or save the chart as a picture, or add its numbers as a new sheet. Keep beside sheet puts a chart next to the grid, where it follows your edits. Kept charts are stored by Layers on this Mac, not in the workbook, and rows hidden by a filter are left out.
+⇧⌘C, or Insert, Chart from a table, opens the chart screen. Layers finds the tables in the workbook; tick one, or several to add them together by matching headings. Choose what to show, what to group by (dates can be grouped by day, month or year), and pie, bars or line. Copy or save the chart as a picture, or add its numbers as a new sheet. Put in the file adds that sheet with the chart beside it, so Excel shows it too. Keep beside sheet puts a chart next to the grid, where it follows your edits. Kept charts are stored by Layers on this Mac, not in the workbook, and rows hidden by a filter are left out.
 
 ## Agents
 

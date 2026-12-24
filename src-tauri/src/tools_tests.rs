@@ -74,16 +74,16 @@ fn finds_and_replaces_across_sheets_in_one_step() {
 #[test]
 fn auto_sum_guesses_the_range() {
     let mut d = doc(&[&["Item", "Qty", "Price"], &["a", "1", "10"], &["b", "2", "20"], &["c", "3", "30"]]);
-    let one = |d: &Doc, r, c| d.auto_sum(at(0, r, c, r, c)).unwrap()[0].3.clone();
+    let one = |d: &Doc, r, c| d.auto_sum(at(0, r, c, r, c), "sum").unwrap()[0].3.clone();
     assert_eq!(one(&d, 5, 2), "=SUM(B2:B4)");
     assert_eq!(one(&d, 2, 4), "=SUM(B2:C2)");
     assert_eq!(one(&d, 9, 9), "=SUM()");
-    let many = d.auto_sum(at(0, 1, 1, 4, 3)).unwrap();
+    let many = d.auto_sum(at(0, 1, 1, 4, 3), "sum").unwrap();
     assert_eq!(many, [(0, 5, 2, "=SUM(B1:B4)".into()), (0, 5, 3, "=SUM(C1:C4)".into())]);
-    assert_eq!(d.auto_sum(at(0, 2, 2, 2, 3)).unwrap()[0], (0, 2, 4, "=SUM(B2:C2)".into()));
+    assert_eq!(d.auto_sum(at(0, 2, 2, 2, 3), "sum").unwrap()[0], (0, 2, 4, "=SUM(B2:C2)".into()));
     d.apply(Edit::Inputs { cells: many }).unwrap();
     assert_eq!(text(&d, 5, 3), "60");
-    assert!(d.auto_sum(at(0, 2, 2, 4, 3)).unwrap_err().contains("not empty"));
+    assert!(d.auto_sum(at(0, 2, 2, 4, 3), "sum").unwrap_err().contains("not empty"));
     d.undo().unwrap();
     assert_eq!(text(&d, 5, 3), "");
 }

@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 
 use crate::doc::{Doc, Edit, Range};
-use crate::extras::Extras;
-use crate::files::import;
+use crate::extras::Extra;
+use crate::files::open_bytes;
 use crate::preserve::save;
 
 const LISTS: &[u8] = include_bytes!("fixtures/lists.xlsx");
@@ -13,23 +13,32 @@ fn at(sheet: u32, r0: i32, c0: i32, r1: i32, c1: i32) -> Range {
 fn edit(d: &mut Doc, v: Value) {
     d.apply(serde_json::from_value::<Edit>(v).unwrap()).unwrap();
 }
-fn items(e: &Extras, d: &Doc, r: i32, c: i32) -> Vec<String> {
+fn import(name: &str, bytes: &[u8]) -> Result<Doc, String> {
+    open_bytes(name, bytes).map(|l| l.doc)
+}
+/// The comments and the cells with a list.
+fn view(d: &Doc, sheet: u32) -> (Value, Value) {
+    let v = d.extra_view(sheet).unwrap();
+    let comments = v["comments"].as_array().unwrap().iter().map(|k| json!({ "r": k["r"], "c": k["c"], "text": k["text"] }));
+    (comments.collect(), v["lists"].clone())
+}
+fn items(d: &Doc, r: i32, c: i32) -> Vec<String> {
     let sheet = d.sheets().iter().find(|s| s.name.starts_with("Orders")).unwrap().index;
-    e.choices(d, sheet, r, c).unwrap().into_iter().map(|k| k.0).collect()
+    d.choices(sheet, r, c).unwrap().into_iter().map(|k| k.0).collect()
 }
 
 #[test]
 fn lists_and_comments_are_read() {
-    let (d, e) = (import("lists.xlsx", LISTS).unwrap(), Extras::read(LISTS).unwrap());
+    let d = import("lists.xlsx", LISTS).unwrap();
     let cities = ["Kochi", "Pune", "Delhi"];
-    assert_eq!(items(&e, &d, 2, 1), cities);
-    assert_eq!(items(&e, &d, 8, 2), cities);
-    assert_eq!(items(&e, &d, 2, 3), ["S", "M", "L"]);
-    assert_eq!(items(&e, &d, 2, 5), ["5%", "12%", "18%"]);
+    assert_eq!(items(&d, 2, 1), cities);
+    assert_eq!(items(&d, 8, 2), cities);
+    assert_eq!(items(&d, 2, 3), ["S", "M", "L"]);
+    assert_eq!(items(&d, 2, 5), ["5%", "12%", "18%"]);
     // What is typed keeps the text a text.
-    assert_eq!(e.choices(&d, 0, 2, 4).unwrap()[0], ("001".into(), "'001".into()));
-    assert!(e.choices(&d, 0, 1, 1).is_err());
-    let (comments, on) = e.view(&d, 0).unwrap();
+    assert_eq!(d.choices(0, 2, 4).unwrap()[0], ("001".into(), "'001".into()));
+    assert!(d.choices(0, 1, 1).is_err());
+    let (comments, on) = view(&d, 0);
     assert_eq!(comments, json!([
         { "r": 3, "c": 1, "text": "Asha: Check this city" },
         { "r": 5, "c": 2, "text": "Asha: Is this right?\nRavi: Yes & done" },
@@ -41,8 +50,8 @@ fn lists_and_comments_are_read() {
 
 #[test]
 fn they_move_as_the_saved_file_does() {
-    let (mut d, e) = (import("lists.xlsx", LISTS).unwrap(), Extras::read(LISTS).unwrap());
-    let before = e.view(&d, 0).unwrap();
+    let mut d = import("lists.xlsx", LISTS).unwrap();
+    let before = view(&d, 0);
     let steps = [
         json!({ "type": "structure", "sheet": 0, "op": "insertRows", "at": 3, "count": 2 }),
         json!({ "type": "structure", "sheet": 0, "op": "deleteRows", "at": 9, "count": 1 }),
@@ -58,25 +67,25 @@ fn they_move_as_the_saved_file_does() {
     for step in steps {
         edit(&mut d, step);
     }
-    let shown = e.view(&d, 1).unwrap();
+    let shown = view(&d, 1);
     assert_eq!(shown.0[0]["r"], 5);
-    assert_eq!(items(&e, &d, 5, 1), ["Kochi", "Goa", "Pune", "Delhi"]);
-    assert_eq!(items(&e, &d, 5, 3), ["Kochi", "Goa", "Pune", "Delhi"]);
-    assert_eq!(items(&e, &d, 5, 6), ["5%", "12%", "18%"]);
-    assert_eq!(e.view(&d, 2).unwrap(), (json!([]), json!([])), "a copied sheet starts without them");
+    assert_eq!(items(&d, 5, 1), ["Kochi", "Goa", "Pune", "Delhi"]);
+    assert_eq!(items(&d, 5, 3), ["Kochi", "Goa", "Pune", "Delhi"]);
+    assert_eq!(items(&d, 5, 6), ["5%", "12%", "18%"]);
+    assert_eq!(view(&d, 2), shown, "a copied sheet has them too");
 
     let bytes = save(LISTS, "lists.xlsx", &d).unwrap();
-    let (back, again) = (import("lists.xlsx", &bytes).unwrap(), Extras::read(&bytes).unwrap());
-    assert_eq!(again.view(&back, 1).unwrap().1, shown.1);
+    let back = import("lists.xlsx", &bytes).unwrap();
+    assert_eq!(view(&back, 1).1, shown.1);
     // The plain copy of a conversation moves too, whatever the conversation part says.
-    assert_eq!(again.view(&back, 1).unwrap().0, shown.0);
+    assert_eq!(view(&back, 1).0, shown.0);
     for c in [1, 3, 4, 5, 6] {
-        assert_eq!(items(&again, &back, 5, c), items(&e, &d, 5, c), "column {c}");
+        assert_eq!(items(&back, 5, c), items(&d, 5, c), "column {c}");
     }
     for _ in 0..count {
         d.undo().unwrap();
     }
-    assert_eq!(e.view(&d, 0).unwrap(), before);
+    assert_eq!(view(&d, 0), before);
 }
 
 fn sample() -> Doc {
@@ -225,21 +234,23 @@ fn pasted_formatting_leaves_what_a_cell_holds() {
 
 #[test]
 fn a_list_that_cannot_be_moved_does_not_take_the_others_with_it() {
-    let (mut d, mut e) = (import("lists.xlsx", LISTS).unwrap(), Extras::read(LISTS).unwrap());
-    e.break_first_list();
+    let mut d = import("lists.xlsx", LISTS).unwrap();
+    let mut extra: Vec<Extra> = d.extra().to_vec();
+    extra[0].checks[0].a = "\"open 'x!A1".into();
+    d.set_extra(extra);
     d.structure(0, "insertRows", 1, 1).unwrap();
-    assert!(e.view(&d, 0).unwrap().1.as_array().unwrap().len() >= 4);
+    assert!(view(&d, 0).1.as_array().unwrap().len() >= 4);
 }
 
 #[test]
 fn positions_hold_across_a_save_in_between() {
-    let (mut d, e) = (import("lists.xlsx", LISTS).unwrap(), Extras::read(LISTS).unwrap());
+    let mut d = import("lists.xlsx", LISTS).unwrap();
     d.structure(0, "insertRows", 2, 1).unwrap();
     let _ = save(LISTS, "lists.xlsx", &d).unwrap();
     d.structure(0, "insertRows", 2, 3).unwrap();
-    let shown = e.view(&d, 0).unwrap();
+    let shown = view(&d, 0);
     assert_eq!(shown.0[0]["r"], 7);
     let bytes = save(LISTS, "lists.xlsx", &d).unwrap();
     let back = import("lists.xlsx", &bytes).unwrap();
-    assert_eq!(Extras::read(&bytes).unwrap().view(&back, 0).unwrap(), shown);
+    assert_eq!(view(&back, 0), shown);
 }

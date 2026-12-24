@@ -38,14 +38,18 @@ export default function App() {
   const refresh = () => api.tabs().then(apply, fail);
   const book = () => (handle.current?.tab === state.current.active ? handle.current.book : null);
 
+  /** False when what is being typed doesn't fit its cell. It stays open there, so nothing may close or cover it. */
+  const entered = async () => (await book()?.commit()) ?? true;
+
   const [settings, setSettings] = useState(false);
   const [themes, setThemes] = useState(false);
-  const updates = useUpdates(async () => { await book()?.commit(); });
+  const updates = useUpdates(entered);
 
-  async function show(tab: number): Promise<WorkbookHandle> {
+  /** Nothing when the tab on screen can't be left yet. */
+  async function show(tab: number): Promise<WorkbookHandle | null> {
     const current = book();
     if (tab === state.current.active && current) return current;
-    await current?.commit();
+    if (!(await entered())) return null;
     handle.current = null;
     const ready = new Promise<WorkbookHandle>(done => { waiting.current = { tab, done }; });
     state.current.active = tab;
@@ -55,13 +59,14 @@ export default function App() {
   }
 
   async function newTab() {
-    await book()?.commit();
+    if (!(await entered())) return;
     await api.newTab();
     await refresh();
   }
 
   async function mayDiscard(tab: Tab): Promise<boolean> {
     const workbook = await show(tab.id);
+    if (!workbook) return false;
     const answer = await new Promise<string | null>(resolve => setQuestion({
       title: `Save changes to “${tab.name}”?`,
       description: "Your changes will be lost if you don't save them.",
@@ -73,7 +78,7 @@ export default function App() {
 
   async function closeTab(id: number) {
     if (question) return;
-    if (id === state.current.active) await book()?.commit();
+    if (id === state.current.active && !(await entered())) return;
     const tab = (await api.tabs()).tabs.find(t => t.id === id);
     if (!tab || (tab.dirty && !(await mayDiscard(tab)))) return;
     const list = await api.closeTab(id);
@@ -83,7 +88,7 @@ export default function App() {
   }
 
   async function closeWindow() {
-    await book()?.commit();
+    if (!(await entered())) return;
     for (const tab of (await api.tabs()).tabs) if (tab.dirty && !(await mayDiscard(tab))) return;
     await win.destroy();
   }
@@ -102,7 +107,7 @@ export default function App() {
     if (id === "settings") { setQuick(null); setSettings(true); return; }
     if (id === "checkUpdates" || id === "restart") { setQuick(null); return id === "restart" ? updates.restart() : updates.check(); }
     if (id === "quickOpen") {
-      await book()?.commit();
+      if (!(await entered())) return;
       setQuick(await api.quickFiles());
       return;
     }
@@ -139,6 +144,10 @@ export default function App() {
       win.listen<{ tab: number; note: string }>("changed", e => void (async () => {
         const { tab, note } = e.payload;
         if (tab === state.current.active) await book()?.refresh(note);
+        await refresh();
+      })().catch(fail)),
+      win.listen<number>("saved", e => void (async () => {
+        if (e.payload === state.current.active) await book()?.refresh();
         await refresh();
       })().catch(fail)),
       getCurrentWebview().onDragDropEvent(e => {

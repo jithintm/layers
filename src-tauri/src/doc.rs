@@ -9,6 +9,9 @@ use ironcalc_base::{BorderArea, Model, UserModel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use std::sync::Arc;
+
+use crate::extras::{self, Extra, Pivot};
 use crate::filter::Filters;
 
 pub const MAX_ROW: i32 = 1_048_576;
@@ -149,6 +152,92 @@ pub enum Edit {
         sheet: u32,
         index: u32,
     },
+    /// Writes a comment on a cell, or takes it away when there is no text.
+    Note {
+        sheet: u32,
+        r: i32,
+        c: i32,
+        text: String,
+    },
+    /// Says what may be typed into cells, or lifts that.
+    Check {
+        range: Range,
+        check: Option<NewCheck>,
+    },
+    /// Small charts in `range`, one for each row or column of `source`.
+    Sparks {
+        range: Range,
+        source: Range,
+        kind: String,
+        color: String,
+    },
+    ClearSparks {
+        range: Range,
+    },
+    /// Groups rows, or takes them out of their group.
+    Group {
+        sheet: u32,
+        from: i32,
+        to: i32,
+        out: bool,
+    },
+    /// Hides or shows rows of a group.
+    Fold {
+        sheet: u32,
+        rows: Vec<(i32, i32)>,
+        hide: bool,
+    },
+    Subtotals {
+        range: Range,
+        by: i32,
+        op: String,
+        columns: Vec<i32>,
+    },
+    /// Names a range, changes a name, or removes it when it stands for nothing.
+    Name {
+        old: Option<(String, Option<u32>)>,
+        name: String,
+        refers: String,
+    },
+    Link {
+        sheet: u32,
+        r: i32,
+        c: i32,
+        to: String,
+        text: Option<String>,
+    },
+    Unlink {
+        range: Range,
+    },
+    /// Copies the look of one range onto another.
+    Paint {
+        from: Range,
+        to: Range,
+    },
+    /// Makes a summary table on a sheet of its own, or changes the one on `sheet`.
+    Pivot {
+        sheet: Option<u32>,
+        source: Option<Range>,
+        pivot: Box<Pivot>,
+    },
+    AddFigure {
+        sheet: u32,
+        r: i32,
+        c: i32,
+        kind: String,
+        title: String,
+        data: Range,
+    },
+    MoveFigure {
+        sheet: u32,
+        id: String,
+        r: i32,
+        c: i32,
+    },
+    RemoveFigure {
+        sheet: u32,
+        id: String,
+    },
     Undo,
     Redo,
 }
@@ -197,10 +286,26 @@ pub enum Op {
     },
 }
 
+/// What `Edit::Check` asks for, in the words of the file.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCheck {
+    pub kind: String,
+    pub operator: Option<String>,
+    pub a: String,
+    #[serde(default)]
+    pub b: String,
+    /// Refuse what does not fit, instead of asking.
+    pub strict: bool,
+    #[serde(default)]
+    pub message: String,
+}
+
 /// One undo step: how many engine steps it took, and the filters to put back with it.
 struct Step {
     engine: usize,
     filters: Option<Filters>,
+    extra: Option<Arc<Vec<Extra>>>,
     ops: Vec<Op>,
 }
 
@@ -209,6 +314,8 @@ pub struct Doc {
     undo: Vec<Step>,
     redo: Vec<Step>,
     pub(crate) filters: Filters,
+    /// What each sheet holds besides its cells.
+    extra: Arc<Vec<Extra>>,
     /// Counts changes to what is shown that do not change the workbook.
     pub view: u64,
     pub revision: u64,
@@ -222,34 +329,40 @@ impl Doc {
     pub fn new(model: Model<'static>) -> Doc {
         let mut model = UserModel::from_model(model);
         model.evaluate();
-        Doc {
+        let mut doc = Doc {
             model,
             undo: Vec::new(),
             redo: Vec::new(),
             filters: Filters::new(),
+            extra: Arc::default(),
             view: 0,
             revision: 0,
             saved_revision: 0,
             copied: None,
             earlier: Vec::new(),
-        }
+        };
+        doc.set_extra(Vec::new());
+        doc
     }
 
     /// Brings back a workbook from a recovery copy.
     pub fn restore(bytes: &[u8], earlier: Vec<Op>) -> Res<Doc> {
         let mut model = UserModel::from_bytes(bytes, "en")?;
         model.evaluate();
-        Ok(Doc {
+        let mut doc = Doc {
             model,
             undo: Vec::new(),
             redo: Vec::new(),
             filters: Filters::new(),
+            extra: Arc::default(),
             view: 0,
             revision: 1,
             saved_revision: 0,
             copied: None,
             earlier,
-        })
+        };
+        doc.set_extra(Vec::new());
+        Ok(doc)
     }
 
     /// Every shape change since the file was opened, oldest first.
@@ -261,10 +374,79 @@ impl Doc {
     /// Notes what the last undo step did to the shape of the workbook.
     fn note(&mut self, before: u64, ops: Vec<Op>) {
         if self.revision != before {
+            let mut next = self.extra().to_vec();
+            for op in &ops {
+                extras::follow(&mut next, op);
+            }
+            for (extra, info) in next.iter_mut().zip(self.sheets()) {
+                extra.name = info.name;
+            }
             if let Some(step) = self.undo.last_mut() {
                 step.ops = ops;
             }
+            self.keep_extra(next, true);
         }
+    }
+
+    pub fn extra(&self) -> &[Extra] {
+        &self.extra
+    }
+
+    /// Takes what a file holds besides its cells. Not a step of its own.
+    pub fn set_extra(&mut self, mut extra: Vec<Extra>) {
+        let sheets = self.sheets();
+        extra.resize(sheets.len(), Extra::default());
+        for (extra, info) in extra.iter_mut().zip(sheets) {
+            extra.name = info.name;
+        }
+        self.extra = Arc::new(extra);
+    }
+
+    /// Changes the extras, as a part of the last undo step when `joined`.
+    pub(crate) fn keep_extra(&mut self, next: Vec<Extra>, joined: bool) {
+        if *self.extra == next {
+            return;
+        }
+        let old = std::mem::replace(&mut self.extra, Arc::new(next));
+        match self.undo.last_mut() {
+            Some(step) if joined => {
+                step.extra.get_or_insert(old);
+            }
+            _ => {
+                self.undo.push(Step { engine: 0, filters: None, extra: Some(old), ops: Vec::new() });
+                self.redo.clear();
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// How many undo steps there are, to join later ones into one.
+    pub(crate) fn mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Makes one undo step of all since `mark`.
+    pub(crate) fn join(&mut self, mark: usize) {
+        while self.undo.len() > mark + 1 {
+            let (Some(last), Some(into)) = (self.undo.pop(), self.undo.last_mut()) else { return };
+            into.engine += last.engine;
+            into.filters = into.filters.take().or(last.filters);
+            into.extra = into.extra.take().or(last.extra);
+            into.ops.extend(last.ops);
+        }
+    }
+
+    /// Takes back what a failed change did so far.
+    pub(crate) fn back_to(&mut self, mark: usize) -> Res<()> {
+        while self.undo.len() > mark {
+            self.undo()?;
+        }
+        self.redo.clear();
+        Ok(())
+    }
+
+    pub(crate) fn note_ops(&mut self, before: u64, ops: Vec<Op>) {
+        self.note(before, ops);
     }
 
     pub fn blank() -> Res<Doc> {
@@ -327,6 +509,21 @@ impl Doc {
                 *n += 1;
                 Ok(())
             }),
+            Edit::Note { sheet, r, c, text } => self.set_note(sheet, r, c, &text),
+            Edit::Check { range, check } => self.set_check(range, check),
+            Edit::Sparks { range, source, kind, color } => self.add_sparks(range, source, &kind, &color),
+            Edit::ClearSparks { range } => self.clear_sparks(range),
+            Edit::Group { sheet, from, to, out } => self.group(sheet, from, to, out),
+            Edit::Fold { sheet, rows, hide } => self.fold(sheet, &rows, hide),
+            Edit::Subtotals { range, by, op, columns } => self.subtotals(range, by, &op, &columns),
+            Edit::Name { old, name, refers } => self.set_name(old, &name, &refers),
+            Edit::Link { sheet, r, c, to, text } => self.set_link(sheet, r, c, &to, text.as_deref()),
+            Edit::Unlink { range } => self.unlink(range),
+            Edit::Paint { from, to } => self.paint(from, to),
+            Edit::Pivot { sheet, source, pivot } => self.set_pivot(sheet, source, *pivot),
+            Edit::AddFigure { sheet, r, c, kind, title, data } => self.add_figure(sheet, r, c, &kind, &title, data),
+            Edit::MoveFigure { sheet, id, r, c } => self.move_figure(sheet, &id, r, c),
+            Edit::RemoveFigure { sheet, id } => self.remove_figure(sheet, &id),
             Edit::Undo => self.undo(),
             Edit::Redo => self.redo(),
         }
@@ -354,6 +551,7 @@ impl Doc {
             self.undo.push(Step {
                 engine: steps,
                 filters: None,
+                extra: None,
                 ops: Vec::new(),
             });
             self.redo.clear();
@@ -383,6 +581,9 @@ impl Doc {
         if let Some(filters) = step.filters.as_mut() {
             std::mem::swap(filters, &mut self.filters);
         }
+        if let Some(extra) = step.extra.as_mut() {
+            std::mem::swap(extra, &mut self.extra);
+        }
         self.redo.push(step);
         self.refilter()?;
         self.revision += 1;
@@ -401,6 +602,9 @@ impl Doc {
         self.model.evaluate();
         if let Some(filters) = step.filters.as_mut() {
             std::mem::swap(filters, &mut self.filters);
+        }
+        if let Some(extra) = step.extra.as_mut() {
+            std::mem::swap(extra, &mut self.extra);
         }
         self.undo.push(step);
         self.refilter()?;
@@ -439,7 +643,7 @@ impl Doc {
         Ok(range)
     }
 
-    fn check_size(range: &Range) -> Res<()> {
+    pub(crate) fn check_size(range: &Range) -> Res<()> {
         let cells = (range.r1 - range.r0 + 1) as i64 * (range.c1 - range.c0 + 1) as i64;
         if cells > MAX_EDIT_CELLS {
             return Err(format!("That selection is too large ({cells} cells)."));
@@ -870,7 +1074,7 @@ impl Doc {
         Ok(())
     }
 
-    fn select(
+    pub(crate) fn select(
         m: &mut UserModel<'static>,
         sheet: u32,
         r0: i32,
@@ -1200,18 +1404,25 @@ impl Doc {
             }
         }
         if r1 - r0 > 1 {
-            for col in c0..=c1 {
-                let text = self.content(sheet, r1, col)?.to_uppercase();
-                if ["=SUM(", "=SUBTOTAL(", "=AVERAGE(", "=COUNT(", "=COUNTA("]
-                    .iter()
-                    .any(|f| text.starts_with(f) && text.contains(':'))
-                {
-                    r1 -= 1;
-                    break;
-                }
+            if self.is_total(sheet, r1, c0, c1)? {
+                r1 -= 1;
             }
         }
         Ok((r0, c0, r1, c1))
+    }
+
+    /// Whether a row adds up the ones above it.
+    pub(crate) fn is_total(&self, sheet: u32, r: i32, c0: i32, c1: i32) -> Res<bool> {
+        for col in c0..=c1 {
+            let text = self.content(sheet, r, col)?.to_uppercase();
+            if ["=SUM(", "=SUBTOTAL(", "=AVERAGE(", "=COUNT(", "=COUNTA("]
+                .iter()
+                .any(|f| text.starts_with(f) && text.contains(':'))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn sort(&mut self, range: Range, keys: &[SortKey], header: bool) -> Res<()> {
@@ -1280,6 +1491,8 @@ impl Doc {
             }
         }
         let sheet = range.sheet;
+        let went: HashMap<i32, i32> = moves.iter().map(|(from, to, _)| (*from, *to)).collect();
+        let before = self.revision;
         self.action(|m, n| {
             let rules = m.get_conditional_formatting_list(sheet)?.len();
             for (source, target, data) in moves {
@@ -1299,6 +1512,18 @@ impl Doc {
             }
             Ok(())
         })?;
+        if self.revision != before {
+            // Comments go with their rows. Conversations can't be moved in the file.
+            let mut next = self.extra().to_vec();
+            for note in next[sheet as usize].notes.iter_mut().filter(|n| !n.talk) {
+                if let Some((r, c)) = extras::cell(&note.at).filter(|k| (range.c0..=range.c1).contains(&k.1)) {
+                    if let Some(to) = went.get(&r) {
+                        note.at = extras::spell(*to, c, *to, c);
+                    }
+                }
+            }
+            self.keep_extra(next, true);
+        }
         if self.filter(sheet).is_some() {
             self.refilter()?;
         }
@@ -1338,7 +1563,7 @@ impl Doc {
 
 /// Moves the ranges behind defined names along with rows or columns that come or go, which the
 /// engine leaves out. Returns the number of engine steps.
-fn shift_names(
+pub(crate) fn shift_names(
     m: &mut UserModel<'static>,
     sheet: u32,
     op: &str,
@@ -1366,7 +1591,7 @@ fn shift_names(
     Ok(steps)
 }
 
-fn added(sheet: u32, name: &str) -> Vec<Op> {
+pub(crate) fn added(sheet: u32, name: &str) -> Vec<Op> {
     let op = |op: &str, name: &str| Op::Sheet {
         op: op.into(),
         sheet,

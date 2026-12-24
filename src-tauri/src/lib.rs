@@ -1,6 +1,9 @@
 mod app;
 pub mod doc;
+mod adds;
 mod extras;
+mod extras_write;
+mod pivot;
 #[cfg(test)]
 mod extras_tests;
 pub mod files;
@@ -20,6 +23,7 @@ mod recovery;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod versions;
 mod update;
 
 use tauri::{Manager, RunEvent};
@@ -54,6 +58,18 @@ pub fn run() {
             app::layout,
             app::content,
             app::choices,
+            app::try_input,
+            app::autosave,
+            app::set_autosave,
+            app::versions,
+            app::open_version,
+            app::check_at,
+            app::completions,
+            app::names,
+            app::pivot_source,
+            app::pivot_values,
+            app::pivot_stale,
+            app::open_link,
             app::clipboard_text,
             app::stats,
             app::find_all,

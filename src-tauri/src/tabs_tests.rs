@@ -428,3 +428,150 @@ fn a_restart_keeps_an_unedited_onedrive_workbook() {
     let mut last = Last::default();
     copy_unsaved(&app, &store, &mut last);
 }
+
+const NOW: std::time::Duration = std::time::Duration::ZERO;
+
+#[test]
+fn earlier_versions_are_kept_and_open_as_copies() {
+    let dir = Dir::new("versions");
+    let (mut tabs, a) = start();
+    tabs.versions = Some(Versions::at(dir.file("Versions")));
+    let path = dir.file("Budget.xlsx");
+    for text in ["one", "two", "three"] {
+        type_in(&mut tabs, a, 1, text);
+        assert_eq!(status(&mut tabs, a, Some(path.clone())), "saved");
+    }
+    let versions = Versions::at(dir.file("Versions"));
+    let all = versions.list(&path);
+    assert_eq!(all.len(), 2, "the first save replaced nothing");
+    let (when, bytes) = versions.read(&path, &all[1].id).unwrap();
+    let old = version_session(&path, when, &bytes).unwrap();
+    assert_eq!(old.doc.content(0, 1, 1).unwrap(), "one");
+    assert!(old.path.is_none() && old.name.starts_with("Budget (") && old.name.ends_with(").xlsx"), "{}", old.name);
+    assert!(versions.read(&path, "../../Budget.xlsx").is_err());
+    versions.keep(&path).unwrap();
+    versions.keep(&path).unwrap();
+    assert_eq!(versions.list(&path).len(), 3, "the same bytes are kept once");
+    for n in 0..40 {
+        fs::write(&path, format!("{n}")).unwrap();
+        versions.keep(&path).unwrap();
+    }
+    let left = versions.list(&path);
+    assert_eq!((left.len(), versions.read(&path, &left[0].id).unwrap().1), (30, b"39".to_vec()));
+}
+
+#[test]
+fn a_file_saves_itself_only_when_that_is_safe() {
+    let dir = Dir::new("autosave");
+    let (mut tabs, a) = start();
+    let versions = Versions::at(dir.file("Versions"));
+    let path = dir.file("1.xlsx");
+    type_in(&mut tabs, a, 1, "one");
+    let untitled = blank(&mut tabs);
+    type_in(&mut tabs, untitled, 1, "never saved");
+    assert_eq!(status(&mut tabs, a, Some(path.clone())), "saved");
+    type_in(&mut tabs, a, 1, "two");
+    let tabs = Mutex::new(tabs);
+    let save = || save_quiet(&tabs, &versions, NOW);
+    let on_disk = || files::open_bytes("1.xlsx", &fs::read(&path).unwrap()).unwrap().doc.content(0, 1, 1).unwrap();
+    assert!(save_quiet(&tabs, &versions, QUIET).is_empty(), "still being changed");
+    lock(&tabs).sessions.get_mut(&a).unwrap().editing = true;
+    assert!(save().is_empty(), "a cell is open");
+    lock(&tabs).sessions.get_mut(&a).unwrap().editing = false;
+    assert_eq!(save(), [a]);
+    assert_eq!((on_disk().as_str(), dirty(&lock(&tabs), a), versions.list(&path).len()), ("two", false, 1));
+    assert!(save().is_empty(), "nothing left to save");
+    // The next one so soon after does not keep another version, and undo still works.
+    type_in(&mut lock(&tabs), a, 1, "three");
+    assert_eq!((save(), versions.list(&path).len()), (vec![a], 1));
+    lock(&tabs).sessions.get_mut(&a).unwrap().doc.undo().unwrap();
+    assert_eq!((save(), on_disk()), (vec![a], "two".into()));
+    // Someone else wrote to it.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let other = files::to_bytes(&Session::blank().unwrap().doc, "1.xlsx", 0).unwrap();
+    fs::write(&path, &other).unwrap();
+    type_in(&mut lock(&tabs), a, 1, "four");
+    assert!(save().is_empty() && fs::read(&path).unwrap() == other);
+    assert!(dirty(&lock(&tabs), untitled));
+}
+
+#[test]
+fn autosave_leaves_files_it_cannot_keep_whole_and_csv_alone() {
+    let dir = Dir::new("autosave-kinds");
+    let versions = Versions::at(dir.file("Versions"));
+    let (table, csv) = (dir.file("table.xlsx"), dir.file("a.csv"));
+    fs::write(&table, include_bytes!("fixtures/table.xlsx")).unwrap();
+    fs::write(&csv, "a,b\n1,2\n").unwrap();
+    let mut tabs = Tabs::default();
+    let (t, c) = (tabs.open_file(None, &table).unwrap(), tabs.open_file(None, &csv).unwrap());
+    // A table's heading is what can't be changed in the file.
+    tabs.sessions.get_mut(&t).unwrap().doc.set_input(2, 1, 1, "Thing").unwrap();
+    type_in(&mut tabs, c, 1, "x");
+    let before = fs::read(&table).unwrap();
+    let tabs = Mutex::new(tabs);
+    assert!(save_quiet(&tabs, &versions, NOW).is_empty());
+    assert!(fs::read(&table).unwrap() == before && fs::read(&csv).unwrap() == b"a,b\n1,2\n");
+    assert!(lock(&tabs).sessions[&t].refused.is_none(), "nothing changes on screen");
+}
+
+#[test]
+fn a_copy_from_before_extras_still_brings_them_back() {
+    let bytes = include_bytes!("fixtures/lists.xlsx");
+    let loaded = files::open_bytes("lists.xlsx", bytes).unwrap();
+    let mut s = Session::from(loaded, "lists.xlsx".into(), None, None);
+    s.doc.structure(0, "insertRows", 1, 1).unwrap();
+    let want = s.doc.extra().to_vec();
+    let mut head = s.head();
+    head.extra = None;
+    let doc = Doc::restore(&s.doc.model.to_bytes(), head.log.clone()).unwrap();
+    let back = Session::recover(head, doc, Some(bytes.to_vec()));
+    assert_eq!(back.doc.extra(), want);
+}
+
+/// Slow on purpose, so only when asked for: `cargo test --release big_file -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn how_long_a_big_file_takes_to_save_itself() {
+    let dir = Dir::new("autosave-big");
+    let (mut tabs, a) = start();
+    let versions = Versions::at(dir.file("Versions"));
+    let path = dir.file("big.xlsx");
+    let rows: Vec<Vec<String>> = (1..=50_000).map(|r| (1..=10).map(|c| if c == 10 { format!("=A{r}*2") } else { format!("{}", r * c) }).collect()).collect();
+    tabs.sessions.get_mut(&a).unwrap().doc.add_table("Big", &rows).unwrap();
+    assert_eq!(status(&mut tabs, a, Some(path.clone())), "saved");
+    type_in(&mut tabs, a, 1, "x");
+    let tabs = Mutex::new(tabs);
+    let began = std::time::Instant::now();
+    let worst = std::thread::scope(|s| {
+        let work = s.spawn(|| save_quiet(&tabs, &versions, NOW));
+        let mut worst = std::time::Duration::ZERO;
+        while !work.is_finished() {
+            let asked = std::time::Instant::now();
+            drop(lock(&tabs));
+            worst = worst.max(asked.elapsed());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(work.join().unwrap(), [a]);
+        worst
+    });
+    println!("500,000 cells: {:?} in all, typing waits at most {worst:?}, {} bytes", began.elapsed(), fs::metadata(&path).unwrap().len());
+}
+
+#[test]
+fn going_back_to_an_earlier_version_as_the_panel_says() {
+    let dir = Dir::new("back");
+    let versions = Versions::at(dir.file("Versions"));
+    let path = dir.file("1.xlsx");
+    let (mut tabs, a) = start();
+    type_in(&mut tabs, a, 1, "first");
+    status(&mut tabs, a, Some(path.clone()));
+    versions.keep(&path).unwrap();
+    type_in(&mut tabs, a, 1, "second");
+    status(&mut tabs, a, None);
+    let (when, bytes) = versions.read(&path, &versions.list(&path)[0].id).unwrap();
+    let old = tabs.push(version_session(&path, when, &bytes).unwrap());
+    assert!(tabs.save_file(old, Some(path.clone()), 0, false).unwrap_err().contains("another tab"));
+    tabs.close(a);
+    assert_eq!(status(&mut tabs, old, Some(path.clone())), "saved");
+    assert_eq!(files::open_bytes("1.xlsx", &fs::read(&path).unwrap()).unwrap().doc.content(0, 1, 1).unwrap(), "first");
+}

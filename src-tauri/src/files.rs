@@ -81,7 +81,10 @@ fn import_scanned(name: &str, bytes: &[u8], warnings: &[String]) -> Res<Doc> {
             }
         }
     }
-    Ok(Doc::new(model))
+    let mut doc = Doc::new(model);
+    // The sheet matters more: it opens even if these can't be read. They still stay in the file.
+    doc.set_extra(crate::extras::read(bytes).unwrap_or_default());
+    Ok(doc)
 }
 
 fn uncalculated(bytes: &[u8], doc: &Doc) -> Res<usize> {
@@ -372,7 +375,15 @@ pub fn to_bytes(doc: &Doc, name: &str, sheet: u32) -> Res<Vec<u8>> {
                 Cursor::new(Vec::new()),
             )
             .map_err(|e| e.to_string())?;
-            Ok(out.into_inner())
+            let sheets = doc.sheets().len();
+            let changes = crate::extras_write::Changes {
+                have: vec![Default::default(); sheets],
+                links: vec![false; sheets],
+                folds: vec![false; sheets],
+                names: false,
+                doc,
+            };
+            changes.write(out.into_inner())
         }
         ext @ ("csv" | "tsv") => {
             let mut writer = csv::WriterBuilder::new()

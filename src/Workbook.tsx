@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/registry/components/button/button";
 import { ContextMenu, type ContextMenuItem } from "@/registry/components/context-menu/context-menu";
-import { api, cellName, columnName, workbook, type Cell, type Convertible, type Edit, type Info, type Layout, type Matches, type SavedChart, type SaveResult, type Stats } from "./api";
+import { api, cellName, columnName, rangeName, workbook, type Cell, type CellLink, type Name, type Range, type Convertible, type Edit, type Info, type Layout, type Matches, type SavedChart, type SaveResult, type Stats } from "./api";
 import { bounds, Colored, Grid, ZOOMS, type Editing, type GridHandle, type Selection } from "./grid/Grid";
 import { MAX_COL, MAX_ROW } from "./grid/geometry";
 import { ConfirmDialog, OneDriveDialog, PromptDialog, SortDialog, type Choice, type Question, type SortRequest } from "./ui/Dialogs";
@@ -25,10 +25,16 @@ import { Start } from "./ui/Start";
 import { useReorder } from "./ui/useReorder";
 import { FilterChips } from "./ui/FilterChips";
 import { ListPopup, type Spot } from "./ui/ListPopup";
+import { ChecksPanel, FigurePanel, NamesPanel, SubtotalsPanel, TrendsPanel } from "./ui/AddPanels";
+import { LinkCard, NoteCard, Refusal, SuggestList } from "./ui/CellEditors";
+import { PivotPanel } from "./ui/PivotPanel";
+import { VersionsPanel } from "./ui/VersionsPanel";
+import { groupsOf } from "./grid/draw";
 import { FilterDialog, type FilterRequest } from "./ui/FilterDialog";
 
 export interface View { sheet: number; selection: Selection }
-export interface WorkbookHandle { menu(id: string): Promise<void>; commit(): Promise<void>; save(): Promise<boolean>; openFile(path: string): Promise<void>; refresh(note: string): Promise<void> }
+export interface WorkbookHandle { menu(id: string): Promise<void>; commit(): Promise<boolean>; save(): Promise<boolean>; openFile(path: string): Promise<void>; refresh(note?: string): Promise<void> }
+type PanelName = "column" | "convert" | "rules" | "charts" | "checks" | "names" | "trends" | "subtotals" | "figure" | "pivot" | "versions";
 
 interface Props {
   tab: number;
@@ -55,7 +61,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   const [sortRequest, setSortRequest] = useState<SortRequest | null>(null);
   const [charting, setCharting] = useState<{ start: Partial<SavedChart> | null } | null>(null);
   const [charts, setCharts] = useState<SavedChart[]>([]);
-  const [panel, setPanel] = useState<"column" | "convert" | "rules" | "charts" | null>(null);
+  const [panel, setPanel] = useState<PanelName | null>(null);
   const [hints, setHints] = useState<Convertible[]>([]);
   const [fixing, setFixing] = useState<Convertible["range"] | null>(null);
   const later = useRef(new Set<string>());
@@ -73,6 +79,16 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   const help = useRef<HelpHandle>(null);
   const list = useRef<HelpHandle>(null);
   const [listing, setListing] = useState<{ sheet: number; r: number; c: number; at: Spot; items: [string, string][] } | null>(null);
+  const [card, setCard] = useState<{ kind: "note" | "link"; r: number; c: number; at: Spot } | null>(null);
+  const [painting, setPainting] = useState<{ from: Range; keep: boolean } | null>(null);
+  /** Entries of the column that start with what is typed so far. */
+  const [suggest, setSuggest] = useState<{ for: string; items: string[]; at: number } | null>(null);
+  const typedBefore = useRef("");
+  const [refusal, setRefusal] = useState<{ message: string; at: Spot } | null>(null);
+  const entering = useRef<Promise<boolean>>(Promise.resolve(true));
+  const [names, setNames] = useState<Name[]>([]);
+  const [stale, setStale] = useState(false);
+  const [trying, setTrying] = useState(false);
   const settleRules = useRef<() => Promise<void>>(null);
   const bar = useRef<HTMLTextAreaElement>(null);
   const [recent, setRecent] = useState<string[]>([]);
@@ -87,22 +103,82 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   const range = { sheet, ...box };
 
   editingRef.current = editing;
+  const sheetRef = useRef(sheet);
+  sheetRef.current = sheet;
   const marks = useMemo(() => new Set(found.cells.filter(([s]) => s === sheet).map(([, r, c]) => `${r},${c}`)), [found.cells, sheet]);
   const fail = (e: unknown) => setMessage(String(e));
   const ask = (title: string, description: string, choices: Choice[]) =>
     new Promise<string | null>(resolve => setQuestion({ title, description, choices, answer: id => { setQuestion(null); resolve(id); } }));
 
-  async function run(edit: Edit) {
+  async function run(edit: Edit): Promise<boolean> {
     try {
       setMessage("");
       setInfo(await file.edit(edit));
       if (!document.activeElement?.closest('input, textarea, [role="dialog"]')) grid.current?.focus();
-    } catch (e) { fail(e); }
+      return true;
+    } catch (e) { fail(e); return false; }
   }
 
-  function commit(move?: [number, number]) {
-    const e = editingRef.current;
-    if (!e) return Promise.resolve();
+  const offered = suggest && editing?.from === "cell" && suggest.for === editing.value ? suggest : null;
+  /** What the entry becomes if the user stops typing here: the only match, or the one picked from the list. */
+  const whole = offered ? (offered.at >= 0 ? offered.items[offered.at]! : offered.items.length === 1 ? offered.items[0]! : "") : "";
+  const wholeRef = useRef({ for: "", text: "" });
+  wholeRef.current = { for: offered?.for ?? "", text: whole };
+
+  function suggestKey(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (!offered) return false;
+    const to = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (to && offered.items.length > 1) { const n = offered.items.length; setSuggest({ ...offered, at: offered.at < 0 && to < 0 ? n - 1 : (offered.at + to + n) % n }); }
+    else if (e.key === "Escape" || (e.key === "Backspace" && whole)) setSuggest(null);
+    else if (e.key === "ArrowRight" && whole) { setEditing({ ...editingRef.current!, value: whole }); setSuggest(null); }
+    else return false;
+    e.preventDefault();
+    return true;
+  }
+
+  /**
+   * Enters what is being typed. False when it was not entered, and is open again.
+   * The field closes at once, so what is typed next goes to the next cell; entries are checked one after another.
+   */
+  function commit(move?: [number, number]): Promise<boolean> {
+    let e = editingRef.current;
+    if (!e) return entering.current;
+    if (wholeRef.current.text && wholeRef.current.for === e.value) e = { ...e, value: wholeRef.current.text };
+    const entry = e, { r, c } = e;
+    const checked = !!e.value.trim() && (e.sheet !== sheet || !!current?.checked.some(b => r >= b[0] && r <= b[2] && c >= b[1] && c <= b[3]));
+    closeEditor(e, move);
+    const done = entering.current.then(() => enter(entry, checked));
+    entering.current = done;
+    // Asked again later, there is nothing left that was refused.
+    void done.then(() => { if (entering.current === done) entering.current = Promise.resolve(true); });
+    return done;
+  }
+
+  async function enter(e: Editing, checked: boolean): Promise<boolean> {
+    const { r, c } = e;
+    const again = () => {
+      if (e.sheet !== sheetRef.current) setSheet(e.sheet);
+      setSelection({ r, c, er: r, ec: c });
+      editingRef.current = { ...e, mode: "edit" };
+      setEditing(editingRef.current);
+      setSuggest(null);
+    };
+    if (checked) {
+      try {
+        const { refused, info } = await file.tryInput(e.sheet, r, c, e.value);
+        if (!refused) { setMessage(""); setInfo(info); return true; }
+        const kept = !refused.hard && (await ask("Keep it anyway?", refused.message, [{ id: "edit", label: "Change it" }, { id: "keep", label: "Keep it", variant: "primary" }])) === "keep";
+        if (!kept) {
+          again();
+          if (refused.hard) setTimeout(() => { if (grid.current) setRefusal({ message: refused.message, at: grid.current.spot(r, c) }); }, 60);
+          return false;
+        }
+      } catch (x) { fail(x); again(); return false; }
+    }
+    return run({ type: "input", sheet: e.sheet, r, c, value: e.value });
+  }
+
+  function closeEditor(e: Editing, move?: [number, number]) {
     editingRef.current = null;
     setEditing(null);
     if (move) {
@@ -111,8 +187,32 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
       setSelection({ r, c, er: r, ec: c });
     }
     grid.current?.focus();
-    return run({ type: "input", sheet: e.sheet, r: e.r, c: e.c, value: e.value });
   }
+
+  // Looks for earlier entries that start the same. Only while text is being added at the end.
+  useEffect(() => {
+    const v = editing?.from === "cell" && editing.mode === "enter" ? editing.value : "";
+    const grew = v.length > typedBefore.current.length;
+    typedBefore.current = v;
+    if (!v || !grew || v.startsWith("=") || v.includes("\n")) { setSuggest(null); return; }
+    const starts = (t: string) => t.length > v.length && t.toLowerCase().startsWith(v.toLowerCase());
+    setSuggest(s => { const items = s?.items.filter(starts) ?? []; return items.length ? { for: v, items, at: -1 } : null; });
+    let live = true;
+    file.completions(editing!.sheet, editing!.r, editing!.c, v).then(items => {
+      const node = grid.current?.field();
+      if (live && node && node.selectionStart === v.length) setSuggest(items.length ? { for: v, items: items.slice(0, 8), at: -1 } : null);
+    }, () => {});
+    return () => { live = false; };
+  }, [editing?.value, !!editing]);
+  useEffect(() => { setRefusal(null); }, [editing?.value, !editing]);
+  useEffect(() => { if (info) file.names().then(setNames, () => {}); }, [info?.revision]);
+  useEffect(() => {
+    setStale(false);
+    if (!current?.pivot) return;
+    let live = true;
+    const timer = setTimeout(() => file.pivotStale(sheet).then(s => live && setStale(s), () => {}), 300);
+    return () => { live = false; clearTimeout(timer); };
+  }, [current]);
 
   useEffect(() => {
     file.info().then(setInfo, fail);
@@ -140,12 +240,12 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
     return () => { live = false; clearTimeout(timer); };
   }, [info?.revision, sheet]);
 
-  // Agents must not move cells while one is being typed in.
+  // Agents must not move cells while one is being typed in, and nothing is saved by itself while it is or while colours are only tried out.
   useEffect(() => {
-    if (!editing) return;
+    if (!editing && !trying) return;
     void file.setEditing(true);
     return () => { void file.setEditing(false); };
-  }, [!!editing]);
+  }, [!!editing || trying]);
 
   useEffect(() => {
     if (!info) return;
@@ -169,16 +269,16 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
     return () => { live = false; clearTimeout(timer); };
   }, [dataKey, box.r0, box.r1, box.c0, box.c1]);
 
-  // A row that a filter just hid cannot stay selected.
+  // A row that a filter or a group just hid cannot stay selected.
   useEffect(() => {
-    if (current?.filter && current.heights[selection.r] === 0) {
-      const r = current.filter.r0;
+    if (current && current.heights[selection.r] === 0) {
+      const r = current.filter?.r0 ?? visibleRow(current, selection.r, 1);
       setSelection({ r, c: selection.c, er: r, ec: selection.c });
     }
   }, [current]);
 
   async function openFilter(col: number) {
-    await commit();
+    if (!(await commit())) return;
     if (!current?.filter) return;
     const [values, header] = await Promise.all([file.filterValues(sheet, col), file.content(sheet, current.filter.r0, col)]);
     setFilterRequest({ col, values, title: header || `Column ${columnName(col)}`, excluded: current.filter.excluded[col] ?? [] });
@@ -194,19 +294,19 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   useEffect(() => setListing(null), [dataKey, selection.r, selection.c, !!editing]);
 
   async function clearFilter(cols: number[]) {
-    await commit();
+    if (!(await commit())) return;
     for (const col of cols) await run({ type: "filterColumn", sheet, col, excluded: [] });
   }
 
   async function paste(what?: "values" | "formats" | "swapped") {
-    await commit();
+    if (!(await commit())) return;
     const text = await api.clipboardText();
     if (what) await run({ type: "pasteSpecial", range, text, what });
     else if (text) await run({ type: "paste", sheet, r: box.r0, c: box.c0, text });
   }
 
   async function openChart(start: Partial<SavedChart> | null = null) {
-    await commit();
+    if (!(await commit())) return;
     setCharting({ start });
   }
 
@@ -219,7 +319,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   }
 
   async function goToText(text: string) {
-    await commit();
+    if (!(await commit())) return;
     const { sheet: to, ...b } = await file.place(sheet, text);
     if (to !== sheet) setSheet(to);
     setSelection({ r: b.r0, c: b.c0, er: b.r1, ec: b.c1 });
@@ -229,9 +329,9 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
     requestAnimationFrame(() => requestAnimationFrame(() => grid.current?.reveal(b.r0, b.c0)));
   }
 
-  async function autoSum() {
-    await commit();
-    const cells = await file.autoSum(range);
+  async function autoSum(op = "sum") {
+    if (!(await commit())) return;
+    const cells = await file.autoSum(range, op);
     const one = cells[0];
     if (!one) return setMessage("There are no numbers above or to the left to add up.");
     if (cells.length > 1) {
@@ -242,13 +342,59 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
     if (on === sheet) setSelection({ r, c, er: r, ec: c });
     // Typed but not entered: the outline shows what it adds, Enter accepts and Esc drops it.
     setEditing({ sheet: on, r, c, value, mode: "enter", from: "cell" });
-    setMessage("Press Enter to add the total, or Esc to cancel.");
+    setMessage("Press Enter to add it, or Esc to cancel.");
   }
 
   async function openConvert(range: Convertible["range"]) {
-    await commit();
+    if (!(await commit())) return;
     setFixing(range);
     setPanel("convert");
+  }
+
+  /** An edit from a panel or card, and what to say once it worked. */
+  async function edit(e: Edit, note?: string) {
+    if (!(await commit()) || !(await run(e))) return false;
+    if (note) setMessage(`${note} ⌘Z to undo.`);
+    return true;
+  }
+
+  async function openCard(kind: "note" | "link", r0 = selection.r, c0 = selection.c) {
+    if (!(await commit()) || !current) return;
+    const [r, c] = current.merges.find(m => r0 >= m[0] && r0 <= m[2] && c0 >= m[1] && c0 <= m[3]) ?? [r0, c0];
+    if (kind === "note" && current.comments.some(k => k.talk && k.r === r && k.c === c)) return setMessage("This conversation was made in Excel. Layers shows it but can't change it.");
+    setCard({ kind, r, c, at: grid.current!.spot(r, c) });
+  }
+
+  const openLink = (link: CellLink) => void (link.inside ? goToText(link.to) : api.openLink(link.to)).catch(fail);
+
+  async function openPanel(name: PanelName) {
+    if (await commit()) setPanel(p => (p === name ? null : name));
+  }
+
+  function groupRows(out: boolean) {
+    if (box.r1 === MAX_ROW) return setMessage("Select the rows to group first.");
+    void edit({ type: "group", sheet, from: box.r0, to: box.r1, out }, out ? "Taken out of the group." : "Grouped. Use the arrow beside the row numbers to fold it.");
+  }
+  function foldAll(hide: boolean) {
+    const rows = groupsOf(current?.levels ?? {}).filter(g => g.level === 1).map(g => [g.from, g.to] as [number, number]);
+    if (!rows.length) return setMessage("There are no groups on this sheet.");
+    void edit({ type: "fold", sheet, rows, hide });
+  }
+
+  async function startPaint(keep: boolean) {
+    if (!(await commit())) return;
+    if (painting && !keep) { setPainting(null); setMessage(""); return; }
+    setPainting({ from: range, keep });
+    setMessage(keep ? "Click or drag over cells to paint them. Esc to stop." : "Click or drag over the cells to give them this look.");
+    grid.current?.focus();
+  }
+  function painted(onto: { r0: number; c0: number; r1: number; c1: number }) {
+    if (!painting) return;
+    const { from, keep } = painting;
+    const one = onto.r0 === onto.r1 && onto.c0 === onto.c1;
+    const to = one ? { r0: onto.r0, c0: onto.c0, r1: Math.min(MAX_ROW, onto.r0 + from.r1 - from.r0), c1: Math.min(MAX_COL, onto.c0 + from.c1 - from.c0) } : onto;
+    if (!keep) { setPainting(null); setMessage(""); }
+    void run({ type: "paint", from, to: { sheet, ...to } });
   }
 
   function find(replace: boolean) {
@@ -260,7 +406,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   const closePanel = () => { setPanel(null); grid.current?.focus(); };
 
   async function toggleFilter() {
-    await commit();
+    if (!(await commit())) return;
     await run({ type: "filter", range });
   }
 
@@ -279,7 +425,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   }
 
   /** Everything typed is entered and nothing is only being tried out. */
-  const settled = async () => { await commit(); await settleRules.current?.(); };
+  const settled = async () => { const entered = await commit(); await settleRules.current?.(); return entered; };
 
   const lossText = (result: SaveResult) => `Layers can't keep these parts of the original: ${(result.info ?? info)?.warnings.join(", ")}. Saving over it would remove them.${result.reason ? ` Why: ${result.reason}.` : ""}`;
 
@@ -322,8 +468,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   }
 
   async function save(as = false): Promise<boolean> {
-    await settled();
-    if (!info) return false;
+    if (!(await settled()) || !info) return false;
     try {
       if (!as && info.onedrive) { setMessage("Uploading…"); return await saveDrive(null, null); }
       if (!as && info.path) {
@@ -342,7 +487,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   async function openFile(path?: string) {
     try {
       const chosen = path ?? (await openDialog({ multiple: false, filters: SPREADSHEETS }));
-      if (chosen) { await commit(); await file.open(chosen); }
+      if (chosen && (await commit())) await file.open(chosen);
     } catch (e) { fail(e); }
   }
 
@@ -374,27 +519,27 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   }
 
   async function quickSort(ascending: boolean) {
-    await commit();
+    if (!(await commit())) return;
     const t = await sortTarget();
     if (t) await run({ type: "sort", range: t.range, keys: [{ column: t.key, ascending }], header: t.header });
   }
 
   async function customSort() {
-    await commit();
+    if (!(await commit())) return;
     const t = await sortTarget();
     if (!t) return;
     setSortRequest({ c0: t.range.c0, c1: t.range.c1, initial: t.key, header: t.header, headerNames: t.names,
       apply: (keys: { column: number; ascending: boolean }[], header: boolean) => void run({ type: "sort", range: t.range, keys, header }) });
   }
 
-  const style = (path: string, value: string) => void commit().then(() => run({ type: "style", range, path, value }));
-  const structure = (op: string, at: number, count: number) => void commit().then(() => run({ type: "structure", sheet, op, at, count }));
+  const style = (path: string, value: string) => void commit().then(ok => ok && run({ type: "style", range, path, value }));
+  const structure = (op: string, at: number, count: number) => void commit().then(ok => ok && run({ type: "structure", sheet, op, at, count }));
   const toggle = (key: "b" | "i" | "u") => style(`font.${key}`, String(!active.cell?.s.font[key]));
   const rowCount = Math.min(1000, box.r1 - box.r0 + 1), colCount = Math.min(1000, box.c1 - box.c0 + 1);
   const plural = (n: number, word: string) => (n === 1 ? word : `${n} ${word}s`);
 
   async function addSheet(op: "add" | "duplicate", from = sheet) {
-    await commit();
+    if (!(await commit())) return;
     await run({ type: "sheet", op, sheet: from, name: "" });
     setSheet(op === "add" ? sheets.length : from + 1);
     setSelection(HOME_CELL);
@@ -410,7 +555,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
 
   const listed = sheets.filter(s => !s.hidden);
   const reorder = useReorder(false, (from, to) => void (async () => {
-    await commit();
+    if (!(await commit())) return;
     const name = sheets[sheet]!.name;
     await run({ type: "sheet", op: "move", sheet: listed[from]!.index, name: String(listed[to]!.index) });
     const next = await file.info();
@@ -424,9 +569,9 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
       case "open": return openFile();
       case "save": return void save();
       case "saveAs": return void save(true);
-      case "exportCsv": await settled(); return void pickAndSave(info!.name.replace(/\.[^.]*$/, ".csv")).catch(fail);
+      case "exportCsv": if (!(await settled())) return; return void pickAndSave(info!.name.replace(/\.[^.]*$/, ".csv")).catch(fail);
       case "odOpen": return setDrive("open");
-      case "odSave": await settled(); return setDrive("save");
+      case "odSave": if (!(await settled())) return; return setDrive("save");
       case "undo": if (field) document.execCommand("undo"); else await run({ type: "undo" }); return;
       case "redo": if (field) document.execCommand("redo"); else await run({ type: "redo" }); return;
       case "selectAll":
@@ -443,11 +588,20 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
       case "replace": return find(true);
       case "findNext": case "findPrev": if (finding) findBar.current?.step(id === "findNext" ? 1 : -1); else find(false); return;
       case "autoSum": return autoSum();
-      case "column": await commit(); return setPanel(p => (p === "column" ? null : "column"));
-      case "rules": await commit(); return setPanel(p => (p === "rules" ? null : "rules"));
+      case "average": case "count": case "min": case "max": return autoSum(id);
+      case "comment": return openCard("note");
+      case "link": return openCard("link");
+      case "painter": return startPaint(false);
+      case "checks": case "names": case "trends": case "subtotals": case "figure": case "pivot": case "versions": return openPanel(id);
+      case "group": return groupRows(false);
+      case "ungroup": return groupRows(true);
+      case "foldAll": return foldAll(true);
+      case "openAll": return foldAll(false);
+      case "column": if (!(await commit())) return; return setPanel(p => (p === "column" ? null : "column"));
+      case "rules": if (!(await commit())) return; return setPanel(p => (p === "rules" ? null : "rules"));
       case "charts": return setPanel(p => (p === "charts" ? null : "charts"));
       case "convert": return openConvert(range);
-      case "print": await settled(); return setPrinting(true);
+      case "print": if (!(await settled())) return; return setPrinting(true);
       case "zoomIn": return setZoom(ZOOMS.find(z => z > zoom + 0.01) ?? zoom);
       case "zoomOut": return setZoom(ZOOMS.findLast(z => z < zoom - 0.01) ?? zoom);
       case "zoomReset": return setZoom(1);
@@ -485,7 +639,8 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
 
   function dismiss() {
     if (document.querySelector('[role="dialog"], [role="menu"]')) return false;
-    if (finding) setFinding(false);
+    if (painting) { setPainting(null); setMessage(""); }
+    else if (finding) setFinding(false);
     else if (panel) setPanel(null);
     else return false;
     grid.current?.focus();
@@ -502,7 +657,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
       commit: () => handlers.current.commit(),
       save: () => handlers.current.save(),
       openFile: path => handlers.current.openFile(path),
-      refresh: async note => { setInfo(await file.info()); setMessage(note); },
+      refresh: async note => { setInfo(await file.info()); if (note !== undefined) setMessage(note); },
     });
   }, [!!info]);
 
@@ -551,9 +706,31 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
     { id: "sum", label: "AutoSum", onSelect: () => void autoSum().catch(fail) },
     { id: "column", label: "Column summary", onSelect: () => setPanel("column") },
     { id: "rules", label: "Colour rules…", onSelect: () => setPanel("rules") },
+    { id: "note", label: shown.comments.some(k => k.r === selection.r && k.c === selection.c) ? "Edit comment…" : "Add comment…", onSelect: () => void openCard("note") },
+    { id: "link", label: shown.links.some(k => k.r === selection.r && k.c === selection.c) ? "Edit link…" : "Add link…", onSelect: () => void openCard("link") },
+    { id: "checks", label: "Dropdown list…", onSelect: () => void openPanel("checks") },
+    { id: "group", label: `Group ${plural(rowCount, "row")}`, onSelect: () => groupRows(false) },
     { id: "clear", label: "Clear contents", onSelect: () => void run({ type: "clear", range, what: "contents" }) },
     { id: "clearf", label: "Clear formatting", onSelect: () => void run({ type: "clear", range, what: "formats" }) },
   ];
+  const insertItems = [
+    { label: "Summary table…", onSelect: () => void openPanel("pivot") },
+    { label: "Subtotals…", onSelect: () => void openPanel("subtotals") },
+    { label: "Chart from a table…", separatorBefore: true, onSelect: () => void openChart().catch(fail) },
+    { label: "Chart on the sheet…", onSelect: () => void openPanel("figure") },
+    { label: "Trend lines in cells…", onSelect: () => void openPanel("trends") },
+    { label: "Dropdown list…", separatorBefore: true, onSelect: () => void openPanel("checks") },
+    { label: "Comment…", onSelect: () => void openCard("note") },
+    { label: "Link…", onSelect: () => void openCard("link") },
+    { label: "Names…", onSelect: () => void openPanel("names") },
+    { label: "Group rows", separatorBefore: true, onSelect: () => groupRows(false) },
+    { label: "Ungroup rows", onSelect: () => groupRows(true) },
+  ];
+  const others = [
+    ...names.filter(n => n.scope === null || n.scope === editing?.sheet).map(n => ({ label: n.name, insert: n.name, about: n.refers.replaceAll("$", "") })),
+    ...sheets.filter(s => s.index !== editing?.sheet).map(s => ({ label: s.name, insert: rangeName({ sheet: s.index, r0: 1, c0: 1, r1: 1, c1: 1 }, sheets, -1).replace(/A1$/, ""), about: "Another sheet" })),
+  ];
+  const panelProps = { file, range, sheets, version: dataKey, onEdit: edit };
   const address = box.r0 === box.r1 && box.c0 === box.c1 ? cellName(box.r0, box.c0)
     : box.r1 === MAX_ROW ? `${columnName(box.c0)}:${columnName(box.c1)}`
     : box.c1 === MAX_COL ? `${box.r0}:${box.r1}` : `${cellName(box.r0, box.c0)}:${cellName(box.r1, box.c1)}`;
@@ -580,8 +757,9 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
         onStyle={style}
         onBorder={kind => void run({ type: "border", range, kind })}
         onMerge={merge => void run({ type: "merge", range, merge })}
-        onSort={a => void quickSort(a)} onCustomSort={() => void customSort()} onChart={() => void openChart().catch(fail)}
+        onSort={a => void quickSort(a)} onCustomSort={() => void customSort()}
         filtering={!!shown.filter} onFilter={() => void toggleFilter().catch(fail)}
+        painting={!!painting} onPaint={keep => void startPaint(keep)} onSum={op => void autoSum(op).catch(fail)} insertItems={insertItems}
         onUndo={() => void run({ type: "undo" })} onRedo={() => void run({ type: "redo" })}
       />
       <div className="formula-bar">
@@ -590,7 +768,14 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
           onKeyDown={e => {
             const node = e.currentTarget;
             if (e.key === "Escape") { node.value = address; grid.current?.focus(); }
-            if (e.key === "Enter" && node.value.trim()) void goToText(node.value).then(() => { node.value = address; }, e => { fail(e); node.select(); });
+            if (e.key === "Enter" && node.value.trim()) {
+              const text = node.value.trim();
+              void goToText(text).catch(async e => {
+                // A word that is nowhere yet names the selected cells, as in Excel.
+                if (!/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(text)) throw e;
+                if (!(await edit({ type: "name", old: null, name: text, refers: rangeName(range, sheets, -1) }, `Named ${address} “${text}”.`))) node.select();
+              }).then(() => { node.value = address; }, e => { fail(e); node.select(); });
+            }
           }}
         />
         <span className="fx">fx</span>
@@ -632,6 +817,10 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
           <Button variant="ghost" size="sm" onClick={() => setShowWarnings(false)}>Dismiss</Button>
         </div>
       )}
+      {stale && shown.pivot && (
+        <div className="recovered" role="status"><span>The table behind this summary changed.</span>
+          <Button variant="ghost" size="sm" onClick={() => void edit({ type: "pivot", sheet, source: null, pivot: shown.pivot! }, "Refreshed.")}>Refresh</Button></div>
+      )}
       {!!shown.filter?.chips.length && <FilterChips filter={shown.filter} onOpen={col => void openFilter(col).catch(fail)} onClear={cols => void clearFilter(cols)} />}
       <div className="middle">
       <div className="grid-area">
@@ -640,8 +829,12 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
             ref={grid} api={file} sheet={layout!.sheet} sheetName={sheets[layout!.sheet]?.name ?? ""} layout={shown} dataKey={dataKey} selection={selection} editing={editing}
             zoom={zoom} onZoom={setZoom} marks={marks} mark={found.at && found.at[0] === sheet ? `${found.at[1]},${found.at[2]}` : null}
             hints={hints.filter(h => h.range.sheet === sheet && !later.current.has(`${sheets[sheet]?.name}:${h.range.c0}`))}
-            onHint={h => void openConvert(h.range)} onKey={e => (list.current ?? help.current)?.key(e) ?? false} onList={() => void openList().catch(fail)}
-            onColumn={c => void commit().then(() => { setSelection({ r: 1, c, er: MAX_ROW, ec: c }); setPanel("column"); })}
+            onHint={h => void openConvert(h.range)} ghost={whole} painting={!!painting} onPainted={painted} onNote={(r, c) => void openCard("note", r, c)} onLink={openLink}
+            onKey={e => {
+              if (!editing && painting && e.key === "Escape") { e.preventDefault(); setPainting(null); setMessage(""); return true; }
+              return suggestKey(e) || ((list.current ?? help.current)?.key(e) ?? false);
+            }} onList={() => void openList().catch(fail)}
+            onColumn={c => void commit().then(ok => { if (!ok) return; setSelection({ r: 1, c, er: MAX_ROW, ec: c }); setPanel("column"); })}
             onSelect={setSelection} onEditing={setEditing} onCommit={move => void commit(move)} onEdit={e => void run(e)} onError={fail}
             onFilter={col => void openFilter(col).catch(fail)}
           />
@@ -670,7 +863,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
       )}
       {panel === "rules" && (
         <Panel title="Colour rules" onClose={closePanel}>
-          <RulesPanel key={sheet} settle={settleRules} file={file} sheet={sheet} range={range} address={address} version={dataKey} onInfo={setInfo} onError={fail} />
+          <RulesPanel key={sheet} onTrying={setTrying} settle={settleRules} file={file} sheet={sheet} range={range} address={address} version={dataKey} onInfo={setInfo} onError={fail} />
         </Panel>
       )}
       {panel === "charts" && (
@@ -679,8 +872,43 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
             onEdit={chart => void openChart(chart)} onAdd={() => void openChart()} onNote={setMessage} />
         </Panel>
       )}
+      {panel === "checks" && <Panel title="Dropdown list and rules" onClose={closePanel}><ChecksPanel key={sheet} {...panelProps} /></Panel>}
+      {panel === "names" && <Panel title="Names" onClose={closePanel}><NamesPanel {...panelProps} onGo={r => { if (r.sheet !== sheet) setSheet(r.sheet); setSelection({ r: r.r0, c: r.c0, er: r.r1, ec: r.c1 }); }} /></Panel>}
+      {panel === "trends" && <Panel title="Trend lines in cells" onClose={closePanel}><TrendsPanel key={sheet} {...panelProps} layout={shown} /></Panel>}
+      {panel === "subtotals" && <Panel title="Subtotals" onClose={closePanel}><SubtotalsPanel key={sheet} {...panelProps} onClose={closePanel} /></Panel>}
+      {panel === "figure" && <Panel title="Chart on the sheet" onClose={closePanel}><FigurePanel key={sheet} {...panelProps} onEdit={async (asked, note) => {
+        // Clear of everything else on the sheet.
+        const e = asked.type === "addFigure" ? { ...asked, c: Math.max(asked.c, shown.cols + 2) } : asked;
+        if (!(await edit(e, note))) return false;
+        // Beside a wide table it would be out of sight.
+        if (e.type === "addFigure") setTimeout(() => grid.current?.reveal(e.r + 10, e.c + 5), 300);
+        return true;
+      }} onClose={closePanel} /></Panel>}
+      {panel === "pivot" && (
+        <Panel title="Summary table" onClose={closePanel}>
+          <PivotPanel key={sheet} file={file} sheet={sheet} at={selection} pivot={current?.pivot ?? null} version={String(info.revision)}
+            onEdit={async e => {
+              const made = e.type === "pivot" && e.sheet === null, at = sheets.length;
+              if (!(await edit(e))) return false;
+              if (made) { setSheet(at); setSelection(HOME_CELL); setMessage("Added a sheet with the summary. ⌘Z to undo."); }
+              return true;
+            }} />
+        </Panel>
+      )}
+      {panel === "versions" && <Panel title="Earlier versions" onClose={closePanel}><VersionsPanel file={file} path={info.path} version={`${info.dirty}${info.revision}`} onError={fail} /></Panel>}
       </div>
-      {editing && <FormulaHelp key={`${editing.r},${editing.c}`} ref={help} value={editing.value} field={() => (editing.from === "cell" ? grid.current?.field() ?? null : bar.current)}
+      {card?.kind === "note" && <NoteCard key={`${card.r},${card.c}`} at={card.at} text={shown.comments.find(k => k.r === card.r && k.c === card.c)?.body ?? ""}
+        onSave={text => void edit({ type: "note", sheet, r: card.r, c: card.c, text })} onClose={() => { setCard(null); grid.current?.focus(); }} />}
+      {card?.kind === "link" && (() => {
+        const link = shown.links.find(k => k.r === card.r && k.c === card.c);
+        return <LinkCard key={`${card.r},${card.c}`} at={card.at} to={link ? (link.inside ? `#${link.to}` : link.to) : ""} text={active.cell?.t ?? ""} onClose={() => { setCard(null); grid.current?.focus(); }}
+          onSave={(to, text) => edit({ type: "link", sheet, r: card.r, c: card.c, to, text: text !== (active.cell?.t ?? "") ? text : null }, "⌘-click the cell to open the link.")}
+          onRemove={link ? () => void edit({ type: "unlink", range: { sheet, r0: card.r, c0: card.c, r1: card.r, c1: card.c } }, "Link removed.") : undefined} />;
+      })()}
+      {offered && editing && offered.items.length > 1 && <SuggestList at={grid.current!.spot(editing.r, editing.c)} items={offered.items} active={offered.at}
+        onPick={value => { setSuggest(null); const e = { ...editing, value }; editingRef.current = e; setEditing(e); void commit([1, 0]); }} />}
+      {refusal && editing && <Refusal at={refusal.at} text={refusal.message} />}
+      {editing && <FormulaHelp others={others} key={`${editing.r},${editing.c}`} ref={help} value={editing.value} field={() => (editing.from === "cell" ? grid.current?.field() ?? null : bar.current)}
         onValue={value => { if (editingRef.current) setEditing({ ...editingRef.current, value }); }} />}
       {listing && listing.sheet === sheet && (
         <ListPopup ref={list} at={listing.at} items={listing.items} value={active.cell?.t ?? ""} onClose={() => setListing(null)}
@@ -693,7 +921,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
           {listed.map((s, i) => (
             <button key={s.index} role="tab" aria-selected={s.index === sheet} className="tab" data-sheet={s.index} {...reorder.handlers(i)}
               style={{ ...reorder.style(i), ...(s.color ? { boxShadow: `inset 0 -3px ${s.color}` } : {}) }}
-              onClick={() => { if (!reorder.dragged()) void commit().then(() => { if (s.index !== sheet) { setSheet(s.index); setSelection(HOME_CELL); } grid.current?.focus(); }); }}
+              onClick={() => { if (!reorder.dragged()) void commit().then(ok => { if (!ok) return; if (s.index !== sheet) { setSheet(s.index); setSelection(HOME_CELL); } grid.current?.focus(); }); }}
               onDoubleClick={() => renameSheet(s.index)}>{s.name}</button>
           ))}
           <button className="tab" aria-label="Add sheet" onClick={() => void addSheet("add")}>+</button>

@@ -58,7 +58,7 @@ pub fn add(store: &mut PartStore, chart: &Chart) -> Result<(), PatchError> {
     Ok(())
 }
 
-fn first_free(store: &mut PartStore, name: impl Fn(u32) -> String) -> String {
+pub fn first_free(store: &mut PartStore, name: impl Fn(u32) -> String) -> String {
     let mut n = 1;
     loop {
         let candidate = name(n);
@@ -79,7 +79,7 @@ fn relative(from: &str, to: &str) -> String {
 }
 
 /// Adds a relationship from `source` to the part `target`; gives its id.
-fn relate(store: &mut PartStore, source: &str, kind: &str, target: &str) -> Result<String, PatchError> {
+pub fn relate(store: &mut PartStore, source: &str, kind: &str, target: &str) -> Result<String, PatchError> {
     let path = rels_path(source);
     let xml = if store.exists(&path) {
         store.read(&path)?
@@ -97,7 +97,7 @@ fn relate(store: &mut PartStore, source: &str, kind: &str, target: &str) -> Resu
     Ok(rid)
 }
 
-fn content_type(store: &mut PartStore, part: &str, kind: &str) -> Result<(), PatchError> {
+pub fn content_type(store: &mut PartStore, part: &str, kind: &str) -> Result<(), PatchError> {
     let xml = store.read("[Content_Types].xml")?;
     let mut entry = BytesStart::new("Override");
     entry.push_attribute(("PartName", format!("/{part}").as_str()));
@@ -346,6 +346,31 @@ fn value_axis(x: &mut String, id: u32, crosses: u32, position: &str, format: (&s
     ));
 }
 
+/// A pie or doughnut: one series, a colour for each slice, no axes.
+fn pie_xml(x: &mut String, chart: &Chart) {
+    let tag = &chart.kind;
+    x.push_str(&format!(r#"<c:{tag}><c:varyColors val="1"/>"#));
+    if let Some(s) = chart.series.first() {
+        let mut one = String::new();
+        // Written as a bar's series is, which has the same parts, less the one only bars have.
+        series_xml(&mut one, 0, &Series { kind: "bar".into(), ..s.clone() });
+        let slices: String = (0..s.values.len())
+            .map(|i| {
+                format!(
+                    r#"<c:dPt><c:idx val="{i}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="{}"/></a:solidFill></c:spPr></c:dPt>"#,
+                    hex(crate::charts::PALETTE[i % crate::charts::PALETTE.len()])
+                )
+            })
+            .collect();
+        x.push_str(&one.replacen(r#"<c:invertIfNegative val="0"/>"#, &slices, 1));
+    }
+    x.push_str(r#"<c:firstSliceAng val="0"/>"#);
+    if tag == "doughnutChart" {
+        x.push_str(r#"<c:holeSize val="55"/>"#);
+    }
+    x.push_str(&format!("</c:{tag}>"));
+}
+
 /// The chart part. Element order is the schema's: Excel refuses a chart
 /// whose children are out of order.
 pub fn chart_xml(chart: &Chart) -> String {
@@ -366,6 +391,12 @@ pub fn chart_xml(chart: &Chart) -> String {
         ));
     }
     x.push_str("<c:plotArea><c:layout/>");
+    if chart.kind == "pieChart" || chart.kind == "doughnutChart" {
+        pie_xml(&mut x, chart);
+        x.push_str("</c:plotArea>");
+        x.push_str(r#"<c:legend><c:legendPos val="r"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>"#);
+        return x;
+    }
     let lying = chart.bar_dir == "bar";
     let numbered: Vec<(usize, &Series)> = chart.series.iter().enumerate().collect();
     let bars: Vec<_> = numbered.iter().filter(|(_, s)| s.kind == "bar").collect();

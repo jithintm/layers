@@ -149,7 +149,9 @@ function describe({ cf_rule: k }: Rule) {
 }
 
 /** Colours show on the sheet while they are chosen. Keep leaves them; anything else takes them back. */
-export function RulesPanel({ settle, file, sheet, range, address, version, onInfo, onError }: {
+export function RulesPanel({ settle, file, sheet, range, address, version, onTrying, onInfo, onError }: {
+  /** Whether colours are on the sheet that may still be taken back. */
+  onTrying(on: boolean): void;
   /** Takes back colours that were not kept, so they never reach a saved file. */
   settle: Ref<() => Promise<void>>;
   file: WorkbookApi; sheet: number; range: Range; address: string; version: string; onInfo(info: Info): void; onError(e: unknown): void;
@@ -186,7 +188,7 @@ export function RulesPanel({ settle, file, sheet, range, address, version, onInf
     const { revision } = await edit({ type: "rule", range: area.current, rule });
     trial.current = { revision, rule: JSON.stringify((await file.rules(sheet))[0]?.cf_rule), asked: JSON.stringify(rule) };
   }
-  const queue = (work: () => Promise<void>) => { turn.current = turn.current.then(work).catch(onError); };
+  const queue = (work: () => Promise<void>) => { turn.current = turn.current.then(work).catch(onError).then(() => { if (!wanted.current) onTrying(false); }); };
 
   useEffect(() => {
     if (!kind) return;
@@ -206,7 +208,7 @@ export function RulesPanel({ settle, file, sheet, range, address, version, onInf
     return turn.current;
   });
 
-  const choose = (next: RuleKind) => { if (!kind) { area.current = range; setTrying(address); } setKind(next); };
+  const choose = (next: RuleKind) => { onTrying(true); if (!kind) { area.current = range; setTrying(address); } setKind(next); };
   const done = (keep: boolean) => {
     const rule = keep && kind ? ruleOf(kind, a, b, tone) : null;
     setKind(""); setA(""); setB("");

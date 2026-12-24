@@ -273,3 +273,52 @@ details[open] > summary { margin-bottom: 10px; }
 [data-look] .shell > :is(.book, .loading) { height: auto; margin: 8px 8px 8px 0; overflow: hidden; border: 1px solid color-mix(in oklab, var(--side-foreground) 10%, transparent); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
 /* Without the sidebar the window buttons sit on the sheet, so it fills the window. */
 [data-look] .no-sidebar > :is(.book, .loading) { margin: 0; border: 0; border-radius: 0; }
+.cells { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
+.cells span { grid-column: 1; color: var(--text-secondary); font-size: 12px; }
+.cells b { grid-column: 1; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.cells button { grid-row: 1 / 3; grid-column: 2; max-width: 150px; }
+.cells-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.field { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--soft); color: inherit; font: inherit; line-height: 1.5; resize: vertical; }
+.field:focus { border-color: var(--accent); outline: none; }
+.pair { display: flex; gap: 8px; }
+.pair > * { flex: 1; min-width: 0; }
+.stack.tight { gap: 8px; }
+.named { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.named li { display: flex; align-items: center; gap: 2px; }
+.named li.editing { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.named .fact { display: grid; flex: 1; gap: 0; min-width: 0; }
+.named .fact span { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+span.fact:hover { background: none; }
+.inks { display: flex; gap: 8px; }
+.inks button { width: 22px; height: 22px; padding: 0; border: 2px solid var(--surface); border-radius: 50%; }
+.inks button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.cell-card { display: grid; gap: 10px; width: 280px; padding: 12px; }
+.refusal { border-color: var(--danger); }
+.ghost { color: var(--text-secondary); }
+.cell-editor.over { background: transparent; }
+.fold-button { position: absolute; z-index: 2; display: grid; width: 14px; height: 14px; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); cursor: default; }
+.fold-button:hover { background: var(--accent); color: var(--accent-foreground); }
+.figure-clip { position: absolute; z-index: 1; overflow: hidden; pointer-events: none; }
+.figure { position: absolute; margin: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); pointer-events: auto; touch-action: none; }
+.figure.moving { box-shadow: var(--shadow-floating); opacity: .85; }
+.figure canvas { display: block; }
+.figure-remove { top: 8px; right: 8px; opacity: 0; }
+.figure:hover .figure-remove, .figure-remove:focus-visible { opacity: 1; }
+.pivot-fields { display: flex; flex-wrap: wrap; gap: 6px; }
+.pivot-field { max-width: 100%; overflow: hidden; padding: 5px 10px; border: 0; border-radius: 8px; background: var(--soft); color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: grab; touch-action: none; }
+.pivot-field:hover { background: color-mix(in oklab, var(--foreground) 9%, var(--surface)); }
+.pivot-field[data-used] { background: color-mix(in oklab, var(--accent) 13%, transparent); }
+.pivot-zone { display: grid; gap: 6px; min-height: 58px; align-content: start; padding: 8px 10px 10px; border: 1px solid var(--border); border-radius: 10px; }
+.pivot-zone h4 { margin: 0; }
+.pivot-zone[data-open] { border-style: dashed; }
+.pivot-zone[data-over] { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 8%, transparent); }
+.pivot-chip { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: 8px; background: var(--soft); cursor: grab; touch-action: none; }
+.pivot-chip > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pivot-chip .pick { width: 118px; }
+.pivot-values { display: grid; gap: 6px; max-height: 160px; padding: 8px 4px 2px; overflow-y: auto; }
+.pivot-drag { position: fixed; z-index: 60; padding: 5px 10px; border-radius: 8px; background: var(--accent); color: var(--accent-foreground); pointer-events: none; }
+/* The icon says it; the word stays for screen readers. */
+:root .icon-menu button[aria-haspopup="menu"] [class*="_label_"] { position: absolute; width: 1px !important; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.icon-menu { display: inline-flex; }
+:root .toolbar .icon-menu button[aria-haspopup="menu"] { gap: 0; padding-inline: 6px 4px; }
+:root .toolbar button:is([aria-label="Fewer decimals"], [aria-label="More decimals"]) { padding-inline: 4px; }

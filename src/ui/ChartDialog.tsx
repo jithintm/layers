@@ -104,6 +104,8 @@ export function ChartDialog({ open, file, at, name, sheets, start, onKeep, onClo
   const summarise = () => void file.addSummary([[groupBy === TABLE ? "Table" : groupBy, what], ...(drawn === "line" ? shown : ranked).map(s => [s.label, s.value])])
     .then(async sheet => { await onSummary(sheet); onClose(); }).catch(e => setNote(String(e)));
 
+  const intoFile = () => void file.addSummary([[groupBy === TABLE ? "Table" : groupBy, what], ...(drawn === "line" ? shown : ranked).map(s => [s.label, s.value])], [drawn, heading])
+    .then(async sheet => { await onSummary(sheet); onClose(); }).catch(e => setNote(String(e)));
   const keep = () => void onKeep({
     ...look, id: start?.id ?? crypto.randomUUID(),
     tables: chosen.map(t => ({ sheet: sheets[t.range.sheet]?.name ?? "", name: t.name, r0: t.range.r0, c0: t.range.c0 })),
@@ -174,6 +176,7 @@ export function ChartDialog({ open, file, at, name, sheets, start, onKeep, onClo
               <p className="hint" role="status">{note || about}</p>
               <div className="actions">
                 <Button variant="secondary" size="sm" disabled={!shown.length} onClick={summarise}>Add numbers as a sheet</Button>
+                <Button variant="secondary" size="sm" disabled={!shown.length} title="Adds a sheet with the numbers and this chart. Excel shows it too." onClick={intoFile}>Put in the file</Button>
                 <Button variant="secondary" size="sm" disabled={!shown.length} onClick={saveAs}>Save picture…</Button>
                 <Button variant="secondary" size="sm" disabled={!shown.length} onClick={copy}>Copy picture</Button>
                 <Button size="sm" disabled={!shown.length} onClick={keep}>{start?.id ? "Update chart" : "Keep beside sheet"}</Button>

@@ -9,12 +9,15 @@ interface Props {
   /** The text field the formula is typed in. */
   field(): HTMLTextAreaElement | null;
   onValue(value: string): void;
+  /** Names and other sheets, and what to type for each. */
+  others: Other[];
 }
+export interface Other { label: string; insert: string; about: string }
 
 const WIDTH = 340;
 
 /** Under the cell: functions that match what is typed, then what the current one needs. */
-export function FormulaHelp({ ref, value, field, onValue }: Props) {
+export function FormulaHelp({ ref, value, field, onValue, others }: Props) {
   const [caret, setCaret] = useState(value.length);
   const [at, setAt] = useState(0);
   const [hidden, setHidden] = useState("");
@@ -29,7 +32,10 @@ export function FormulaHelp({ ref, value, field, onValue }: Props) {
   }, [value]);
 
   const word = typing(value, caret);
-  const list = word && hidden !== `${word.start}` ? suggestions(word.word) : [];
+  const list = word && hidden !== `${word.start}` ? [
+    ...others.filter(o => o.label.toUpperCase().startsWith(word.word) && o.label.toUpperCase() !== word.word),
+    ...suggestions(word.word).map(f => ({ label: f.name, insert: `${f.name}(`, about: f.about })),
+  ] : [];
   const inside = around(value, caret);
   const now = inside && hidden !== "help" ? FUNCTIONS.find(f => f.name === inside.name) : undefined;
   const open = list.length > 0 || !!now;
@@ -45,11 +51,11 @@ export function FormulaHelp({ ref, value, field, onValue }: Props) {
     setSpot(box.bottom + tall + 12 < window.innerHeight ? { left, top: box.bottom + 4 } : { left, bottom: window.innerHeight - box.top + 4 });
   }, [value, caret, open, list.length]);
 
-  function accept(name: string) {
+  function accept(insert: string) {
     const node = field();
     if (!node || !word) return;
-    const after = value.slice(caret), next = `${value.slice(0, word.start)}${name}(${after}`;
-    const to = word.start + name.length + 1;
+    const after = value.slice(caret), next = `${value.slice(0, word.start)}${insert}${after}`;
+    const to = word.start + insert.length;
     // Set before the state so neither React nor the grid moves the caret.
     node.value = next;
     node.setSelectionRange(to, to);
@@ -62,7 +68,7 @@ export function FormulaHelp({ ref, value, field, onValue }: Props) {
       if (!open || event.nativeEvent.isComposing) return false;
       if (event.key === "Escape") { setHidden(list.length ? `${word!.start}` : "help"); event.preventDefault(); return true; }
       if (!list.length) return false;
-      if (event.key === "Tab" && !event.shiftKey) { accept(list[active]!.name); event.preventDefault(); return true; }
+      if (event.key === "Tab" && !event.shiftKey) { accept(list[active]!.insert); event.preventDefault(); return true; }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         setAt((active + (event.key === "ArrowDown" ? 1 : -1) + list.length) % list.length);
         event.preventDefault();
@@ -80,7 +86,7 @@ export function FormulaHelp({ ref, value, field, onValue }: Props) {
         <>
           <ul role="listbox" aria-label="Functions">
             {list.slice(0, 40).map((f, i) => (
-              <li key={f.name} role="option" aria-selected={i === active} onPointerMove={() => setAt(i)} onClick={() => accept(f.name)}><b>{f.name}</b><span>{f.about}</span></li>
+              <li key={f.insert} role="option" aria-selected={i === active} onPointerMove={() => setAt(i)} onClick={() => accept(f.insert)}><b>{f.label}</b><span>{f.about}</span></li>
             ))}
           </ul>
           <p className="help-keys">Tab to use it · Esc to close</p>

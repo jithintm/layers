@@ -13,7 +13,7 @@ export type Update =
 const DAY = 24 * 60 * 60 * 1000;
 
 /** Looks for a newer Layers: on this Mac all the time, on GitHub once a day and when asked. */
-export function useUpdates(beforeRestart: () => Promise<unknown>) {
+export function useUpdates(mayRestart: () => Promise<boolean>) {
   const [update, setUpdate] = useState<Update | null>(null);
   const now = useRef(update);
   now.current = update;
@@ -59,7 +59,7 @@ export function useUpdates(beforeRestart: () => Promise<unknown>) {
   }
 
   async function restart() {
-    try { await beforeRestart(); await api.restart(); }
+    try { if (await mayRestart()) await api.restart(); }
     catch (e) { note(String(e)); }
   }
 

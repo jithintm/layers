@@ -5,6 +5,7 @@ import dusk from "../icons/layers-dusk.svg";
 import night from "../icons/layers-night.svg";
 import { api } from "../api";
 import { look, shown, useLook } from "../look";
+import { Autosave } from "../ui/VersionsPanel";
 import { Appearance } from "../theme/Appearance";
 
 const ICONS = [{ id: "dusk", name: "Dusk", image: dusk }, { id: "night", name: "Night", image: night }];
@@ -41,6 +42,7 @@ export function SettingsDialog({ open, onClose, onThemes }: { open: boolean; onC
               <span>Theme</span>
               <Button size="sm" variant="secondary" onClick={() => { leaving.current = true; onClose(); onThemes(); }}>{look().name}…</Button>
             </div>
+            <Autosave />
             <span id="app-icon">App icon</span>
             <div className="icons" role="radiogroup" aria-labelledby="app-icon">
               {ICONS.map((i, at) => (

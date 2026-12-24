@@ -1,4 +1,4 @@
-import type { Cell, Layout } from "../api";
+import type { Cell, Layout, Spark } from "../api";
 import { columnName } from "../api";
 import { Axis, HEAD_H, HEAD_W } from "./geometry";
 
@@ -15,6 +15,46 @@ export interface Scene {
   marks: Set<string>; mark: string | null;
   /** Cells with a comment, as `row,column`. */
   notes: Set<string>;
+  sparks: Map<string, Spark>; links: Set<string>;
+}
+
+/** Runs of grouped rows, and the row under each that folds it. */
+export interface Group { from: number; to: number; level: number; row: number }
+export function groupsOf(levels: Record<string, number>): Group[] {
+  const rows = Object.keys(levels).map(Number).filter(r => levels[r]).sort((a, b) => a - b), out: Group[] = [], open: Group[] = [];
+  let last = 0;
+  const shut = (above: number) => { while (open.length && open.at(-1)!.level > above) { const g = open.pop()!; g.to = last; g.row = last + 1; } };
+  for (const r of rows) {
+    if (r !== last + 1) shut(0);
+    const level = levels[r]!;
+    shut(level);
+    for (let l = (open.at(-1)?.level ?? 0) + 1; l <= level; l++) { const g = { from: r, to: r, level: l, row: r + 1 }; open.push(g); out.push(g); }
+    last = r;
+  }
+  shut(0);
+  return out;
+}
+/** How far right the line and arrow of a group are. Deeper ones sit further in. */
+export const groupX = (level: number) => 2 + Math.min(level - 1, 2) * 6;
+
+function spark(ctx: CanvasRenderingContext2D, k: Spark, left: number, top: number, w: number, h: number, ink: string) {
+  const values = k.values.map(v => (k.kind === "winLoss" && v !== null ? Math.sign(v) : v)), known = values.filter((v): v is number => v !== null);
+  if (!known.length || w < 12 || h < 8) return;
+  const bars = k.kind !== "line", x0 = left + 4, wide = w - 9, y0 = top + 4, high = h - 8;
+  const low = Math.min(...known, ...(bars ? [0] : [])), peak = Math.max(...known, ...(bars ? [0] : [])), span = peak - low || 1;
+  const y = (v: number) => y0 + high - ((v - low) / span) * high;
+  ctx.fillStyle = ctx.strokeStyle = k.color || ink;
+  if (bars) {
+    const step = wide / values.length;
+    values.forEach((v, i) => { if (v !== null) ctx.fillRect(x0 + i * step, Math.min(y(v), y(0)), Math.max(1, step - 1.5), Math.max(1, Math.abs(y(v) - y(0)))); });
+    return;
+  }
+  const x = (i: number) => (values.length === 1 ? x0 + wide / 2 : x0 + (i / (values.length - 1)) * wide);
+  ctx.lineWidth = 1.5; ctx.lineJoin = "round"; ctx.beginPath();
+  let pen = false, end = 0;
+  values.forEach((v, i) => { if (v === null) { pen = false; return; } if (pen) ctx.lineTo(x(i), y(v)); else ctx.moveTo(x(i), y(v)); pen = true; end = i; });
+  ctx.stroke();
+  ctx.beginPath(); ctx.arc(x(end), y(values[end]!), 2, 0, Math.PI * 2); ctx.fill();
 }
 
 const FONT = '-apple-system, "Inter Variable", sans-serif';
@@ -116,7 +156,7 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
           seen.add(`${ar},${ac}`);
         }
         const cell = s.cells.get(`${ar},${ac}`);
-        if (!cell && !m && !s.notes.has(`${r},${c}`)) continue;
+        if (!cell && !m && !s.notes.has(`${r},${c}`) && !s.sparks.has(`${r},${c}`)) continue;
         if (!m && !y.sizeOf(r)) continue;
         items.push({ r: ar, c: ac, cell, box: rect(m ? { r0: m[0], c0: m[1], r1: m[2], c1: m[3] } : { r0: r, c0: c, r1: r, c1: c }) });
       }
@@ -139,12 +179,18 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       }
     }
 
+    if (s.sparks.size) for (const { box, r, c } of items) {
+      const k = s.sparks.get(`${r},${c}`);
+      if (k) spark(ctx, k, box.left, box.top, box.w, box.h, accent);
+    }
+
     for (const { cell, box, r, c } of items) {
       if (!cell?.t) continue;
+      const linked = s.links.has(`${r},${c}`);
       const { font, alignment, fill } = cell.s;
       const size = Math.max(6, font.sz || 12);
       ctx.font = `${font.i ? "italic " : ""}${font.b ? "600 " : ""}${size}px ${FONT}`;
-      const ink = font.color && !(font.color.toUpperCase() === "#000000" && !fill.color) ? font.color : fill.color ? "#111111" : fg;
+      const ink = linked && !fill.color ? accent : font.color && !(font.color.toUpperCase() === "#000000" && !fill.color) ? font.color : fill.color ? "#111111" : fg;
       ctx.fillStyle = cell.k === "error" ? danger : ink;
       let align = alignment?.horizontal;
       if (!align || align === "general") align = cell.k === "number" ? "right" : cell.k === "bool" || cell.k === "error" ? "center" : "left";
@@ -177,10 +223,10 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       lines.forEach((t, i) => {
         const ty = top + i * lh + lh / 2;
         ctx.fillText(t, tx, ty);
-        if (font.u || font.strike) {
+        if (font.u || font.strike || linked) {
           const w = ctx.measureText(t).width;
           const left = align === "right" ? tx - w : align === "center" ? tx - w / 2 : tx;
-          if (font.u) ctx.fillRect(left, ty + size * 0.48, w, 1);
+          if (font.u || linked) ctx.fillRect(left, ty + size * 0.48, w, 1);
           if (font.strike) ctx.fillRect(left, ty, w, 1);
         }
       });
@@ -237,6 +283,7 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
   ctx.font = `11px ${FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  const groups = groupsOf(l.levels);
   const header = (horizontal: boolean) => {
     const frozen = horizontal ? l.frozenCols : l.frozenRows;
     const axis = horizontal ? x : y;
@@ -258,7 +305,17 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
         blank(rx, ry, rw, rh);
         if (selected) { ctx.globalAlpha = 0.16; ctx.fillStyle = accent; ctx.fillRect(rx, ry, rw, rh); ctx.globalAlpha = 1; }
         ctx.fillStyle = selected ? fg : muted;
-        ctx.fillText(horizontal ? columnName(i) : String(i), rx + rw / 2, ry + rh / 2 + 0.5);
+        // Beside the lines of groups there is only room at the right.
+        if (!horizontal && groups.length) { ctx.textAlign = "right"; ctx.fillText(String(i), rx + rw - 6, ry + rh / 2 + 0.5); ctx.textAlign = "center"; }
+        else ctx.fillText(horizontal ? columnName(i) : String(i), rx + rw / 2, ry + rh / 2 + 0.5);
+      }
+      if (!horizontal) {
+        ctx.fillStyle = strong;
+        for (const g of groups) {
+          if (g.to < a || g.from > b) continue;
+          const from = screenY(s, Math.max(a, g.from)), to = screenY(s, Math.min(b, g.to)) + y.sizeOf(Math.min(b, g.to));
+          if (to > from) ctx.fillRect(groupX(g.level) + 6, from + (g.from >= a ? 4 : 0), 1, Math.max(0, to - from - (g.from >= a ? 4 : 0)));
+        }
       }
       ctx.restore();
     }

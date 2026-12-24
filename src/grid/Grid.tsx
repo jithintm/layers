@@ -1,9 +1,10 @@
 import { useLook } from "../look";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown01Icon, FilterIcon, MagicWand01Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, ArrowRight01Icon, FilterIcon, MagicWand01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/registry/lib/icons";
-import { cellName, columnName, type Cell, type Convertible, type Edit, type Layout, type WorkbookApi } from "../api";
-import { draw, screenX, screenY, visible, type Box, type Scene } from "./draw";
+import { cellName, columnName, type Cell, type CellLink, type Convertible, type Edit, type Layout, type WorkbookApi } from "../api";
+import { FigureBox } from "./Figures";
+import { draw, groupsOf, groupX, screenX, screenY, visible, type Box, type Scene } from "./draw";
 import { referenceColor, references } from "../formula";
 import { CommentCard, type Spot } from "../ui/ListPopup";
 import { axes, HEAD_H, HEAD_W, MAX_COL, MAX_ROW, roomy, visibleRow } from "./geometry";
@@ -42,6 +43,13 @@ interface Props {
   /** Opens the list of the selected cell. */
   onList(): void;
   onError(e: unknown): void;
+  /** The whole entry that would be taken if the user stopped typing now. */
+  ghost: string;
+  /** A look is waiting to be painted onto cells. */
+  painting: boolean;
+  onPainted(onto: Box): void;
+  onNote(r: number, c: number): void;
+  onLink(link: CellLink): void;
 }
 
 export function bounds(s: Selection, merges: Layout["merges"]): Box {
@@ -154,6 +162,11 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   }, []);
 
   const noted = useMemo(() => new Set(layout.comments.map(k => `${k.r},${k.c}`)), [layout]);
+  const sparks = useMemo(() => new Map(layout.sparks.map(k => [`${k.r},${k.c}`, k])), [layout]);
+  const linked = useMemo(() => new Map(layout.links.map(k => [`${k.r},${k.c}`, k])), [layout]);
+  const links = useMemo(() => new Set(linked.keys()), [linked]);
+  const groups = useMemo(() => groupsOf(layout.levels), [layout]);
+  const linkAt = (h: { r: number; c: number }) => { const m = mergeAt(h.r, h.c); return linked.get(m ? `${m[0]},${m[1]}` : `${h.r},${h.c}`); };
   const boxes = visible(view);
   const want = boxes.map(q => `${q.r0 >> 5}:${q.r1 >> 5}:${q.c0 >> 3}:${q.c1 >> 3}`).join("|");
   useEffect(() => {
@@ -182,7 +195,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       .map(k => ({ box: k.box, color: referenceColor(k.color) }));
     const scene: Scene = {
       ...view, zoom, cells: data.sheet === sheet ? data.cells : new Map(), selection: box, active: selection, fillPreview, pointing: editing ? pointing : null,
-      outlines, marks: props.marks ?? NONE, mark: props.mark ?? null, notes: noted,
+      outlines, marks: props.marks ?? NONE, mark: props.mark ?? null, notes: noted, sparks, links,
     };
     draw(canvas.current!, scene);
   }, [size, scroll, shown, data, selection, fillPreview, pointing, editing, theme, zoom, props.marks, props.mark, props.sheetName]);
@@ -252,7 +265,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     clearTimeout(resting.current.timer);
     resting.current = { at, timer: 0 };
     setReading(now => (now && !now.key ? null : now));
-    if (!noted.has(at)) return;
+    if (!noted.has(at) && !linked.has(at)) return;
     const [r, c] = at.split(",").map(Number) as [number, number];
     resting.current.timer = window.setTimeout(() => setReading({ r, c, key: false }), 250);
   }
@@ -325,6 +338,8 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       insertReference(prefix, suffix, h, h);
       return;
     }
+    const link = event.metaKey && !h.onColHead && !h.onRowHead && !h.corner ? linkAt(h) : undefined;
+    if (link) { if (editing) props.onCommit(); props.onSelect({ r: h.r, c: h.c, er: h.r, ec: h.c }); props.onLink(link); return; }
     if (editing) props.onCommit();
     input.current!.focus({ preventScroll: true });
     const resize = edge(h);
@@ -346,7 +361,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       props.onSelect({ r: anchor.r, c: 1, er: h.r, ec: MAX_COL });
       return;
     }
-    if (onFillHandle(h) && box.r1 < MAX_ROW && box.c1 < MAX_COL) { drag.current = { kind: "fill", source: box }; return; }
+    if (!props.painting && onFillHandle(h) && box.r1 < MAX_ROW && box.c1 < MAX_COL) { drag.current = { kind: "fill", source: box }; return; }
     const anchor = event.shiftKey ? { r: selection.r, c: selection.c } : { r: h.r, c: h.c };
     drag.current = { kind: "select", headers: null, anchor };
     props.onSelect({ ...anchor, er: h.r, ec: h.c });
@@ -360,7 +375,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       rest(event.target === canvas.current && !h.onColHead && !h.onRowHead && !h.corner && !editing ? h : null);
       const over = h.onColHead && event.target === canvas.current ? h.c : event.target === canvas.current ? null : headed;
       if (over !== headed) setHeaded(over);
-      setCursor(e ? (e.column ? "col-resize" : "row-resize") : onFillHandle(h) ? "crosshair" : h.onColHead || h.onRowHead ? "default" : "cell");
+      setCursor(e ? (e.column ? "col-resize" : "row-resize") : onFillHandle(h) ? "crosshair" : h.onColHead || h.onRowHead ? "default" : event.metaKey && linkAt(h) ? "pointer" : props.painting ? "copy" : "cell");
       return;
     }
     if (d.kind === "resize") {
@@ -389,6 +404,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   function onPointerUp() {
     const d = drag.current;
     drag.current = null;
+    if (d?.kind === "select" && props.painting) props.onPainted(bounds(latest.current, layout.merges));
     if (d?.kind === "point") { if (editing?.from === "cell") input.current!.focus({ preventScroll: true }); }
     else if (d?.kind === "resize" && preview) {
       const next = (d.column ? preview.widths : preview.heights)[d.index]!;
@@ -481,7 +497,9 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     if (key === "F2" && shiftKey) {
       event.preventDefault();
       const [r, c] = mergeAt(selection.r, selection.c) ?? [selection.r, selection.c];
-      setReading(now => (now?.key || !noted.has(`${r},${c}`) ? null : { r, c, key: true }));
+      // A conversation from Excel can only be read.
+      if (layout.comments.some(k => k.talk && k.r === r && k.c === c)) setReading(now => (now?.key ? null : { r, c, key: true }));
+      else props.onNote(r, c);
       return;
     }
     if (key === "Escape" && reading) { event.preventDefault(); setReading(null); return; }
@@ -555,6 +573,40 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     );
   }
 
+  /** Arrows beside the row numbers that fold and open groups. */
+  function foldButtons() {
+    return groups.map(g => {
+      const top = screenY(view, g.row), edge = g.row > shown.frozenRows ? HEAD_H + y.start(shown.frozenRows + 1) : HEAD_H;
+      if (top < edge - 2 || top > size.h || !y.sizeOf(g.row)) return null;
+      let shut = true;
+      for (let r = g.from; r <= g.to && shut; r++) shut = layout.heights[r] === 0;
+      const what = `rows ${g.from} to ${g.to}`;
+      return (
+        <button key={`${g.level}:${g.from}`} type="button" className="fold-button" style={{ left: groupX(g.level), top: top + Math.max(0, (y.sizeOf(g.row) - 14) / 2) }} aria-expanded={!shut} aria-label={`${shut ? "Open" : "Fold"} ${what}`} title={`${shut ? "Open" : "Fold"} ${what}`}
+          onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onClick={() => props.onEdit({ type: "fold", sheet, rows: [[g.from, g.to]], hide: !shut })}>
+          <Icon icon={shut ? ArrowRight01Icon : ArrowDown01Icon} size={14} />
+        </button>
+      );
+    });
+  }
+
+  function figures() {
+    return layout.figures.map(f => {
+      const { row, col, dx, dy } = f.chart.anchor.from, r = row + 1, c = col + 1;
+      const left = screenX(view, c) + dx, top = screenY(view, r) + dy, { width, height } = f.chart.anchor;
+      const x0 = c > shown.frozenCols ? HEAD_W + x.start(shown.frozenCols + 1) : HEAD_W, y0 = r > shown.frozenRows ? HEAD_H + y.start(shown.frozenRows + 1) : HEAD_H;
+      if (left > size.w || top > size.h || left + width < x0 || top + height < y0) return null;
+      return (
+        <FigureBox key={f.chart.id} figure={f} zoom={zoom} left={left} top={top} clip={{ left: x0, top: y0, width: size.w - x0, height: size.h - y0 }}
+          onRemove={() => props.onEdit({ type: "removeFigure", sheet, id: f.chart.id })}
+          onMove={(px, py) => {
+            const gx = px - HEAD_W, gy = py - HEAD_H, fx = x.start(shown.frozenCols + 1), fy = y.start(shown.frozenRows + 1);
+            props.onEdit({ type: "moveFigure", sheet, id: f.chart.id, r: y.at(Math.max(0, gy < fy ? gy : gy + scroll.y)), c: x.at(Math.max(0, gx < fx ? gx : gx + scroll.x)) });
+          }} />
+      );
+    });
+  }
+
   /** On a column's letter: a hint that its text could be dates or numbers, and its summary. */
   function headerButtons() {
     const out = [], stop = { onPointerDown: (e: React.PointerEvent) => e.stopPropagation(), onDoubleClick: (e: React.MouseEvent) => e.stopPropagation() };
@@ -578,12 +630,13 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
   }
 
   let editorStyle: React.CSSProperties = { left: HEAD_W, top: HEAD_H, width: 1, height: 1, opacity: 0 };
+  const ghost = editing?.from === "cell" && props.ghost.length > editing.value.length ? props.ghost : "";
   if (editing && editing.from === "cell") {
     const m = mergeAt(editing.r, editing.c);
     const left = screenX(view, editing.c), top = screenY(view, editing.r);
     const width = m ? screenX(view, m[3]) + x.sizeOf(m[3]) - left : x.sizeOf(editing.c);
     const height = m ? screenY(view, m[2]) + y.sizeOf(m[2]) - top : y.sizeOf(editing.r);
-    const lines = editing.value.split("\n");
+    const lines = (ghost || editing.value).split("\n");
     const grow = Math.max(width, Math.min(size.w - left - 8, Math.max(...lines.map(l => l.length)) * 7.5 + 20));
     editorStyle = { left: left - 1, top: top - 1, width: grow + 1, height: Math.max(height + 1, lines.length * 17 + 6) };
   }
@@ -595,14 +648,17 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
         <div style={{ width: (HEAD_W + x.start(extentCols + 1)) * zoom, height: Math.max(0, HEAD_H + y.start(extentRows + 1) - size.h) * zoom }} />
       </div>
       <div className="grid-over" style={{ transform: `scale(${zoom})` }}>
+      {figures()}
       {filterButtons()}
+      {foldButtons()}
       {headerButtons()}
       {listButton()}
-      {reading && <CommentCard at={spotOf(reading.r, reading.c)} text={layout.comments.find(k => k.r === reading.r && k.c === reading.c)?.text ?? ""} />}
+      {reading && <CommentCard at={spotOf(reading.r, reading.c)} text={[layout.comments.find(k => k.r === reading.r && k.c === reading.c)?.text, linked.has(`${reading.r},${reading.c}`) && `${linked.get(`${reading.r},${reading.c}`)!.to}\n⌘-click to open`].filter(Boolean).join("\n\n")} />}
+      {ghost && <div aria-hidden className="cell-editor paint" style={editorStyle}><span style={{ visibility: "hidden" }}>{editing!.value}</span><span className="ghost">{ghost.slice(editing!.value.length)}</span></div>}
       {editing?.from === "cell" && <Colored className="cell-editor paint" style={editorStyle} text={editing.value} />}
       <textarea
         ref={input}
-        className={editing?.from !== "cell" ? "cell-editor idle" : editing.value.startsWith("=") ? "cell-editor clear" : "cell-editor"}
+        className={editing?.from !== "cell" ? "cell-editor idle" : editing.value.startsWith("=") ? "cell-editor clear" : ghost ? "cell-editor over" : "cell-editor"}
         style={editorStyle}
         aria-label={`Cell ${cellName(selection.r, selection.c)}`}
         spellCheck={false} autoCorrect="off" autoCapitalize="off" wrap="off" autoFocus

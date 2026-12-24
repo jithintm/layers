@@ -743,6 +743,27 @@ fn build(original: &[u8], name: &str, doc: &Doc) -> Res<Vec<u8>> {
     let bytes = xlsx_patch::apply_patch_json(original, &patch.to_string())
         .map_err(|e| e.to_string())?;
 
+    let have = origin
+        .iter()
+        .zip(base.extra())
+        .map(|(o, e)| if o.is_some() { e.clone() } else { Default::default() })
+        .collect();
+    let sheets = || old.workbook.worksheets.iter().zip(&now.workbook.worksheets).zip(&origin);
+    let mut names = (old.get_defined_name_list(), now.get_defined_name_list());
+    names.0.sort();
+    names.1.sort();
+    let changes = crate::extras_write::Changes {
+        have,
+        links: sheets().map(|((a, b), o)| if o.is_some() { a.links != b.links } else { !b.links.is_empty() }).collect(),
+        folds: sheets()
+            .zip(doc.extra())
+            .map(|(((a, b), _), e)| crate::extras_write::folds(a, &e.levels) != crate::extras_write::folds(b, &e.levels))
+            .collect(),
+        names: names.0 != names.1,
+        doc,
+    };
+    let bytes = changes.write(bytes)?;
+
     let back = files::import(name, &bytes)?;
     match difference(now, back.model.get_model())? {
         None => Ok(bytes),

@@ -315,7 +315,7 @@ pub fn scan_sheet(
 
 /// CT_Worksheet child sequence (ECMA-376). Used both to insert brand-new
 /// elements at a legal spot and by the save-time validator.
-pub(super) const WORKSHEET_CHILD_ORDER: &[&[u8]] = &[
+pub const WORKSHEET_CHILD_ORDER: &[&[u8]] = &[
     b"sheetPr",
     b"dimension",
     b"sheetViews",

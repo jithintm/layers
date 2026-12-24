@@ -11,10 +11,35 @@ export interface Layout {
   widths: Record<string, number>; heights: Record<string, number>;
   frozenRows: number; frozenCols: number; merges: [number, number, number, number][];
   filter: FilterView | null;
-  comments: { r: number; c: number; text: string }[];
+  comments: { r: number; c: number; text: string; body: string; talk: boolean }[];
   /** Cells with a dropdown list: top, left, bottom, right. */
   lists: [number, number, number, number][];
+  /** Cells with any rule about what may be typed. */
+  checked: [number, number, number, number][];
+  /** How deep each grouped row is. */
+  levels: Record<string, number>;
+  sparks: Spark[];
+  figures: Figure[];
+  pivot: Pivot | null;
+  links: CellLink[];
 }
+export interface Spark { r: number; c: number; kind: "line" | "column" | "winLoss"; color: string | null; values: (number | null)[]; source: string }
+export interface CellLink { r: number; c: number; to: string; inside: boolean; fixed: boolean }
+export interface FigureSeries { name: string; categories: (string | number | null)[]; values: (number | null)[]; color: string; kind: string }
+export interface Figure {
+  /** Made in Excel: shown where it is, never moved. */
+  kept: boolean;
+  chart: {
+    id: string; title: string; kind: string; unsupported: string | null; series: FigureSeries[]; barDir: string; barGrouping: string;
+    anchor: { from: { row: number; col: number; dx: number; dy: number }; width: number; height: number };
+  };
+}
+export interface PivotField { name: string; period: string | null }
+export interface Pivot { source: string; rows: PivotField[]; cols: PivotField[]; values: { op: string; name: string }[]; filters: { name: string; values: string[] }[]; plain: boolean; area: string }
+export interface PivotSource { range: Range; name: string; rows: number; columns: { name: string; kind: "number" | "date" | "text" }[] }
+export interface Check { kind: string; operator: string; a: string; b: string; strict: boolean; message: string; on?: string }
+export interface Name { name: string; scope: number | null; refers: string; range: Range | null; sheet: string | null }
+export interface Version { id: string; when: number; size: number }
 export interface FilterView { r0: number; c0: number; r1: number; c1: number; active: number[]; excluded: Record<string, string[]>; total: number; shown: number; chips: { col: number; title: string; values: string[]; shown: number; of: number }[] }
 export interface FilterValue { value: string; count: number; shown: boolean }
 export interface Style {
@@ -49,6 +74,21 @@ export type Edit =
   | { type: "convert"; range: Range; order: string | null }
   | { type: "rule"; range: Range; rule: object }
   | { type: "deleteRule"; sheet: number; index: number }
+  | { type: "note"; sheet: number; r: number; c: number; text: string }
+  | { type: "check"; range: Range; check: Check | null }
+  | { type: "sparks"; range: Range; source: Range; kind: string; color: string }
+  | { type: "clearSparks"; range: Range }
+  | { type: "group"; sheet: number; from: number; to: number; out: boolean }
+  | { type: "fold"; sheet: number; rows: [number, number][]; hide: boolean }
+  | { type: "subtotals"; range: Range; by: number; op: string; columns: number[] }
+  | { type: "name"; old: [string, number | null] | null; name: string; refers: string }
+  | { type: "link"; sheet: number; r: number; c: number; to: string; text: string | null }
+  | { type: "unlink"; range: Range }
+  | { type: "paint"; from: Range; to: Range }
+  | { type: "pivot"; sheet: number | null; source: Range | null; pivot: Pivot }
+  | { type: "addFigure"; sheet: number; r: number; c: number; kind: string; title: string; data: Range }
+  | { type: "moveFigure"; sheet: number; id: string; r: number; c: number }
+  | { type: "removeFigure"; sheet: number; id: string }
   | { type: "undo" }
   | { type: "redo" };
 
@@ -97,6 +137,9 @@ export const api = {
   checkUpdate: () => invoke<{ current: string; newer: string | null }>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
   restart: () => invoke<void>("restart"),
+  autosave: () => invoke<boolean>("autosave"),
+  setAutosave: (on: boolean) => invoke<void>("set_autosave", { on }),
+  openLink: (to: string) => invoke<void>("open_link", { to }),
   print: () => invoke<void>("print"),
   recent: () => invoke<string[]>("recent"),
   quickFiles: () => invoke<QuickFile[]>("quick_files"),
@@ -130,7 +173,16 @@ export function workbook(tab: number) {
       call<{ changed: number; info: Info }>("replace", { replacement: { query, with: text, sheet, cell } }),
     edge: (sheet: number, r: number, c: number, dr: number, dc: number) => call<[number, number]>("edge", { sheet, r, c, dr, dc }),
     place: (sheet: number, text: string) => call<Range>("place", { sheet, text }),
-    autoSum: (range: Range) => call<[number, number, number, string][]>("auto_sum", { range }),
+    autoSum: (range: Range, op: string) => call<[number, number, number, string][]>("auto_sum", { range, op }),
+    tryInput: (sheet: number, r: number, c: number, value: string) => call<{ refused: { message: string; hard: boolean } | null; info: Info }>("try_input", { sheet, r, c, value }),
+    checkAt: (sheet: number, r: number, c: number) => call<Check | null>("check_at", { sheet, r, c }),
+    completions: (sheet: number, r: number, c: number, typed: string) => call<string[]>("completions", { sheet, r, c, typed }),
+    names: () => call<Name[]>("names"),
+    pivotSource: (sheet: number, r: number, c: number) => call<PivotSource>("pivot_source", { sheet, r, c }),
+    pivotValues: (range: Range, name: string) => call<string[]>("pivot_values", { range, name }),
+    pivotStale: (sheet: number) => call<boolean>("pivot_stale", { sheet }),
+    versions: () => call<Version[]>("versions"),
+    openVersion: (id: string) => call<void>("open_version", { id }),
     summary: (sheet: number, r: number, c: number) => call<Summary>("column_summary", { sheet, r, c }),
     convertible: (sheet: number) => call<Convertible[]>("convertible", { sheet }),
     conversion: (range: Range, order: string | null) => call<Conversion>("conversion", { range, order }),
@@ -141,7 +193,7 @@ export function workbook(tab: number) {
     discardRecovered: () => call<void>("discard_recovered"),
     chartTables: () => call<ChartTable[]>("chart_tables"),
     chartData: (chart: ChartSpec) => call<ChartData>("chart_data", { chart }),
-    addSummary: (rows: (string | number | null)[][]) => call<string>("add_summary", { rows }),
+    addSummary: (rows: (string | number | null)[][], figure: [string, string] | null = null) => call<string>("add_summary", { rows, figure }),
     edit: (edit: Edit) => call<Info>("edit", { edit }),
     copy: (range: Range, cut: boolean) => call<void>("copy", { range, cut }),
     save: (path: string | null, sheet: number, replace: boolean) => call<SaveResult>("save", { path, sheet, replace }),
@@ -159,3 +211,9 @@ export function columnName(c: number): string {
   return name;
 }
 export const cellName = (r: number, c: number) => columnName(c) + r;
+/** How a formula writes a range, with its sheet when that is not the one it is written on. */
+export function rangeName(range: Range, sheets: SheetInfo[], from: number): string {
+  const a = cellName(range.r0, range.c0), b = cellName(range.r1, range.c1), name = sheets[range.sheet]?.name ?? "";
+  const cells = a === b ? a : `${a}:${b}`;
+  return range.sheet === from ? cells : `${/^[A-Za-z_][\w.]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) ? name : `'${name.replaceAll("'", "''")}'`}!${cells}`;
+}

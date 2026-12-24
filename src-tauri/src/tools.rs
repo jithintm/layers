@@ -176,7 +176,9 @@ impl Doc {
             }
             None => (sheet, text),
         };
-        if let Ok(range) = parse_range(on, cells) {
+        // "Qty" and "Tax" are columns too, but nobody means those.
+        let word = text.len() > 2 && text.chars().all(|c| c.is_ascii_alphabetic());
+        if let Some(range) = parse_range(on, cells).ok().filter(|_| !word) {
             return Ok(range);
         }
         if let Some(s) = self
@@ -279,15 +281,23 @@ impl Doc {
     }
 
     /// The sums AutoSum offers: one next to a single cell, or one under each selected column.
-    pub fn auto_sum(&self, range: Range) -> Res<Vec<(u32, i32, i32, String)>> {
+    /// `op` is sum, average, count, min or max.
+    pub fn auto_sum(&self, range: Range, op: &str) -> Res<Vec<(u32, i32, i32, String)>> {
         let sheet = range.sheet;
         let number = |r: i32, c: i32| Ok::<bool, String>(self.kind(sheet, r, c)? == "number");
+        let (name, code) = match op {
+            "average" => ("AVERAGE", 101),
+            "count" => ("COUNT", 102),
+            "min" => ("MIN", 105),
+            "max" => ("MAX", 104),
+            _ => ("SUM", 109),
+        };
         let sum = |r0: i32, c0: i32, r1: i32, c1: i32| {
             // Under a filter, only what is on screen counts.
             let name = if self.has_hidden(sheet, r0, r1) {
-                "SUBTOTAL(109,"
+                format!("SUBTOTAL({code},")
             } else {
-                "SUM("
+                format!("{name}(")
             };
             format!("={name}{}:{})", cell_name(r0, c0), cell_name(r1, c1))
         };
@@ -298,7 +308,7 @@ impl Doc {
                 while at.0 >= 1 && at.1 >= 1 && number(at.0, at.1)? {
                     // A sum already there is where the next block starts.
                     let text = self.content(sheet, at.0, at.1)?.to_uppercase();
-                    let total = text.starts_with("=SUM(") || text.starts_with("=SUBTOTAL(");
+                    let total = ["=SUM(", "=SUBTOTAL(", "=AVERAGE(", "=COUNT(", "=MIN(", "=MAX("].iter().any(|t| text.starts_with(t));
                     if total && end.is_some() {
                         break;
                     }
@@ -310,7 +320,7 @@ impl Doc {
             let formula = match (run(-1, 0)?, run(0, -1)?) {
                 (Some((top, _)), _) => sum(top, c, r - 1, c),
                 (None, Some((_, left))) => sum(r, left, r, c - 1),
-                _ => "=SUM()".into(),
+                _ => format!("={name}()"),
             };
             return Ok(vec![(sheet, r, c, formula)]);
         }
@@ -665,7 +675,7 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// A date written as text, as a spreadsheet date with the format closest to how it was written.
-fn date(text: &str, day_first: bool) -> Option<(f64, &'static str)> {
+pub(crate) fn date(text: &str, day_first: bool) -> Option<(f64, &'static str)> {
     let text = text.trim();
     let (body, time) = match text.find([':']) {
         Some(colon) => {
