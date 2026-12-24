@@ -76,6 +76,18 @@ pub fn tools() -> Value {
             )
         ),
         tool(
+            "see_cells",
+            "Get a picture of cells as the user sees them: colors, borders, column widths, wrapped or cut-off text, and charts on the sheet. Use it to check a layout, for example after formatting. To read values, use read_cells. Large ranges are cut off, and the answer says what is shown.",
+            None,
+            schema(
+                json!({
+                    "workbook": book, "sheet": sheet,
+                    "range": { "type": "string", "description": "Such as A1:F20. Default: everything used" }
+                }),
+                &["workbook"]
+            )
+        ),
+        tool(
             "find_cells",
             "Find cells whose shown text contains the query, ignoring case. Lists up to 100.",
             None,
@@ -311,7 +323,18 @@ pub fn respond(
             if !known {
                 return error(-32602, &format!("Unknown tool: {name}"));
             }
-            let (text, failed) = match run(name, &params["arguments"]) {
+            let answer = run(name, &params["arguments"]);
+            if let Some((png, value)) = answer.as_ref().ok().filter(|_| name == "see_cells").and_then(|v| Some((v["png"].as_str()?, v))) {
+                let mut text = format!("{}!{}", value["sheet"].as_str().unwrap_or(""), value["range"].as_str().unwrap_or(""));
+                if let Some(asked) = value["cut"].as_str() {
+                    text += &format!(" of {asked}. The rest did not fit; ask for another range to see it.");
+                }
+                return Some(json!({ "jsonrpc": "2.0", "id": id, "result": done(version, method, json!({
+                    "content": [{ "type": "image", "data": png, "mimeType": "image/png" }, { "type": "text", "text": text }],
+                    "isError": false,
+                })) }));
+            }
+            let (text, failed) = match answer {
                 Ok(value) => (value.to_string(), false),
                 Err(message) => (message, true),
             };
@@ -319,10 +342,15 @@ pub fn respond(
         }
         _ => return error(-32601, "Method not found"),
     };
+    result = done(version, method, result);
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn done(version: Option<&str>, method: &str, mut result: Value) -> Value {
     if version == Some(MODERN) || method == "server/discover" {
         result["resultType"] = json!("complete");
     }
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    result
 }
 
 pub fn serve() {

@@ -58,6 +58,8 @@ pub fn run() {
             app::layout,
             app::content,
             app::choices,
+            app::agent::picture_done,
+            app::list_preview,
             app::try_input,
             app::autosave,
             app::set_autosave,

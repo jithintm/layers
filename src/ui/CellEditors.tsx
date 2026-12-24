@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/registry/components/button/button";
 import { Input } from "@/registry/components/input/input";
-import type { Spot } from "./ListPopup";
+import type { Choice } from "../api";
+import { ChoiceText, type Spot } from "./ListPopup";
 
 function Card({ at, label, children, onClose }: { at: Spot; label: string; children: React.ReactNode; onClose(save: boolean): void }) {
   const card = useRef<HTMLDivElement>(null);
@@ -63,12 +64,14 @@ export function LinkCard({ at, to, text, onSave, onRemove, onClose }: {
 }
 
 /** Other entries of the column that start with what is typed. The keyboard stays in the cell. */
-export function SuggestList({ at, items, active, onPick }: { at: Spot; items: string[]; active: number; onPick(value: string): void }) {
+export function SuggestList({ at, items, active, choices, onPick }: { at: Spot; items: string[]; active: number; choices?: Choice[]; onPick(value: string): void }) {
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, [active, items]);
   const tall = Math.min(items.length, 8) * 30 + 40;
   const place = at.bottom + tall + 8 < window.innerHeight ? { top: at.bottom + 4 } : { bottom: window.innerHeight - at.top + 4 };
   return createPortal(
     <div className="help choices" style={{ left: Math.min(at.left, window.innerWidth - 220), minWidth: Math.max(160, at.right - at.left), ...place }} onMouseDown={e => e.preventDefault()} onPointerDown={e => e.stopPropagation()}>
-      <ul role="listbox" aria-label="Suggestions">{items.map((t, i) => <li key={t} role="option" aria-selected={i === active} onClick={() => onPick(t)}>{t}</li>)}</ul>
+      <ul ref={list} role="listbox" aria-label={choices ? "Choices" : "Suggestions"}>{items.map((t, i) => <li key={t} role="option" aria-selected={i === active} onClick={() => onPick(t)}>{choices ? <ChoiceText {...(choices.find(k => k.text === t) ?? { text: t, fill: null, ink: null })} /> : t}</li>)}</ul>
       <p className="help-keys">↓ to choose · Enter to use it</p>
     </div>, document.body);
 }

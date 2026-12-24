@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{sync_channel, SyncSender};
 
 use super::*;
 use crate::doc::{SortKey, MAX_COL, MAX_ROW};
@@ -25,6 +26,48 @@ fn read(value: Value) -> Res<Outcome> {
         value,
         changed: None,
     })
+}
+
+type Painted = Res<Value>;
+/// Pictures the window was asked to draw, by number.
+static WANTED: Mutex<(u64, Option<HashMap<u64, SyncSender<Painted>>>)> = Mutex::new((0, None));
+
+/// Asks the window to draw cells. The workbooks must not be locked here: the window reads them to draw.
+fn picture(app: &AppHandle, what: &Value) -> Painted {
+    let (send, receive) = sync_channel(1);
+    let id = {
+        let mut wanted = lock(&WANTED);
+        wanted.0 += 1;
+        let id = wanted.0;
+        wanted.1.get_or_insert_default().insert(id, send);
+        id
+    };
+    let mut ask = what.clone();
+    ask["id"] = json!(id);
+    let sent = app.emit_to("main", "picture", ask).map_err(|e| e.to_string());
+    let result = sent.and_then(|_| {
+        receive
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .map_err(|_| "Layers could not draw the picture in time. Use read_cells, or ask the user to bring the Layers window to the front and try again.".to_string())?
+    });
+    if let Some(all) = &mut lock(&WANTED).1 {
+        all.remove(&id);
+    }
+    result
+}
+
+/// The window's answer: a PNG and the cells on it, or why there is none.
+#[tauri::command]
+pub fn picture_done(id: u64, data: Option<String>, range: Option<Range>, whole: Option<Range>, error: Option<String>) {
+    let send = lock(&WANTED).1.as_mut().and_then(|all| all.remove(&id));
+    let png = data.as_deref().and_then(|d| d.strip_prefix("data:image/png;base64,"));
+    let painted = match (png, range) {
+        (Some(png), Some(range)) => Ok(json!({ "png": png, "range": range_name(range), "whole": whole.map(range_name) })),
+        _ => Err(error.unwrap_or("Layers could not draw the picture.".into())),
+    };
+    if let Some(send) = send {
+        let _ = send.try_send(painted);
+    }
 }
 
 /// The "Allow AI Agents" menu item.
@@ -118,7 +161,18 @@ fn answer(app: &AppHandle, stream: UnixStream) {
                 &request["arguments"],
             )
         }))
-        .unwrap_or_else(|_| Err("Layers could not do that.".into()));
+        .unwrap_or_else(|_| Err("Layers could not do that.".into()))
+        .and_then(|mut outcome| {
+            if tool == "see_cells" {
+                let mut painted = picture(app, &outcome.value)?;
+                painted["sheet"] = outcome.value["name"].take();
+                if painted["whole"].is_string() && painted["range"] != painted["whole"] {
+                    painted["cut"] = painted["whole"].take();
+                }
+                outcome.value = painted;
+            }
+            Ok(outcome)
+        });
         let reply = match result {
             Ok(outcome) => {
                 if tool == "open_workbook" || tool == "save_workbook" {
@@ -641,6 +695,15 @@ fn call(tabs: &mut Tabs, tool: &str, args: &Value) -> Res<Outcome> {
         .ok_or("That workbook is no longer open. Call list_workbooks again.")?;
     match tool {
         "read_cells" => return read(read_cells(&s.doc, args)?),
+        "see_cells" => {
+            let range = if args["range"].is_null() {
+                parse_range(sheet_index(&s.doc, args["sheet"].as_str())?, "A1:XFD1048576")?
+            } else {
+                target(&s.doc, args, "range")?
+            };
+            let range = if args["range"].is_null() || range.r1 == MAX_ROW || range.c1 == MAX_COL { s.doc.clamp_to_used(range)? } else { range };
+            return read(json!({ "tab": id, "range": range, "all": args["range"].is_null(), "asked": range_name(range), "name": sheet_name(&s.doc, range.sheet) }));
+        }
         "find_cells" => return read(find_cells(&s.doc, args)?),
         "aggregate" => {
             let range = s.doc.clamp_to_used(target(&s.doc, args, "range")?)?;

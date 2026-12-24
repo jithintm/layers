@@ -1,13 +1,14 @@
 /** Panels that add something to cells: rules for what may be typed, names, trend lines, subtotals and charts. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/registry/components/button/button";
 import { Checkbox } from "@/registry/components/checkbox/checkbox";
 import { Input } from "@/registry/components/input/input";
 import { ToggleGroup, ToggleGroupItem } from "@/registry/components/toggle-group/toggle-group";
 import { Icon } from "@/registry/lib/icons";
-import { rangeName, type Check, type Edit, type Layout, type Name, type PivotSource, type Range, type SheetInfo, type WorkbookApi } from "../api";
+import { rangeName, type Check, type Edit, type Layout, type Name, type PivotSource, type Range, type SheetInfo, type Tint, type WorkbookApi } from "../api";
 import { Cells } from "./Cells";
+import { Choices, plainRow, type ChoiceRow } from "./Choices";
 import { Pick } from "./Pick";
 
 interface Common {
@@ -30,6 +31,7 @@ export function ChecksPanel({ file, range, sheets, version, onEdit }: Common) {
   const [check, setCheck] = useState<Check>({ kind: "list", operator: "between", a: "", b: "", strict: true, message: "" });
   const [had, setHad] = useState(false);
   const [from, setFrom] = useState<Range | null>(null);
+  const [rows, setRows] = useState<ChoiceRow[]>([plainRow()]);
   const change = (next: Partial<Check>) => setCheck(c => ({ ...c, ...next }));
 
   useEffect(() => {
@@ -37,10 +39,26 @@ export function ChecksPanel({ file, range, sheets, version, onEdit }: Common) {
     file.checkAt(on.sheet, on.r0, on.c0).then(found => {
       if (!live) return;
       setHad(!!found);
-      if (found) setCheck({ ...found, kind: KINDS.some(([k]) => k === found.kind) ? found.kind : "list" });
+      if (!found) return;
+      setCheck({ ...found, kind: KINDS.some(([k]) => k === found.kind) ? found.kind : "list" });
+      tones.current = found.colors ?? [];
+      if (found.kind === "list" && !found.a.startsWith("=")) setRows(dressed(found.a.split("\n")));
     }, () => {});
     return () => { live = false; };
   }, [on, version]);
+
+  /** Choices with the colours that were chosen for them. */
+  const tones = useRef<Tint[]>([]);
+  const dressed = (texts: string[]) => texts.map(text => { const t = tones.current.find(k => k.choice === text); return { text, fill: t?.fill ?? "", ink: t?.ink ?? "" }; });
+  useEffect(() => {
+    if (check.kind !== "list" || check.a.length < 2 || !check.a.startsWith("=")) return;
+    let live = true;
+    file.listPreview(on.sheet, check.a).then(texts => live && setRows(dressed([...new Set(texts)].slice(0, 100))), () => live && setRows([]));
+    return () => { live = false; };
+  }, [check.kind, check.a, on.sheet, version]);
+  const typed = rows.map(r => r.text.trim()).filter(Boolean).join("\n");
+  const list = check.kind === "list";
+  const recolor = (next: ChoiceRow[]) => { setRows(next); tones.current = next.filter(r => r.fill).map(r => ({ choice: r.text.trim(), fill: r.fill, ink: r.ink })); };
 
   const cells = check.kind === "list" && check.a.startsWith("=");
   const two = check.operator === "between" || check.operator === "notBetween";
@@ -51,16 +69,17 @@ export function ChecksPanel({ file, range, sheets, version, onEdit }: Common) {
       <Pick label="Allow" value={check.kind} options={options(KINDS)} onChange={kind => change({ kind, a: "", b: "" })} />
       {check.kind === "list" ? (
         <>
-          <ToggleGroup label="Where the choices are" size="sm" value={cells ? "cells" : "typed"} onValueChange={v => { setFrom(null); change({ a: v === "cells" ? "=" : "" }); }}>
+          <ToggleGroup label="Where the choices are" size="sm" value={cells ? "cells" : "typed"} onValueChange={v => { setFrom(null); change({ a: v === "cells" ? "=" : "" }); setRows(v === "cells" ? [] : [plainRow()]); tones.current = []; }}>
             <ToggleGroupItem value="typed">Type them</ToggleGroupItem>
             <ToggleGroupItem value="cells">From cells</ToggleGroupItem>
           </ToggleGroup>
           {cells ? (
             <>
               <Cells label="Choices" value={from} selected={range} sheets={sheets} onChange={r => { setFrom(r); change({ a: `=${rangeName(r, sheets, on.sheet)}` }); }} />
-              <p className="hint">{check.a === "=" ? "Select the cells with the choices, then press the button." : `Choices come from ${check.a.slice(1)}. Changing those cells changes the list.`}</p>
+              <p className="hint">{check.a === "=" ? "Select the cells with the choices, then press the button." : `Choices come from ${check.a.slice(1)}. Changing those cells changes the list; a new or renamed choice has no color until you pick one here.`}</p>
+              {!!rows.length && <Choices fixed rows={rows} onChange={recolor} />}
             </>
-          ) : <textarea className="field" rows={5} aria-label="Choices" placeholder={"One choice per line"} value={check.a} onChange={e => change({ a: e.target.value })} />}
+          ) : <Choices rows={rows} onChange={recolor} />}
         </>
       ) : (
         <>
@@ -75,7 +94,7 @@ export function ChecksPanel({ file, range, sheets, version, onEdit }: Common) {
       <Input label="Message when it doesn't fit (optional)" value={check.message} onChange={e => change({ message: e.target.value })} />
       <div className="panel-actions">
         {had && <Button variant="ghost" size="sm" onClick={() => void onEdit({ type: "check", range: on, check: null }, "Anything can be typed there again.")}>Remove</Button>}
-        <Button size="sm" disabled={!check.a.replace("=", "").trim()} onClick={() => void onEdit({ type: "check", range: on, check }, check.kind === "list" ? "List added. Click the arrow beside a cell to choose." : "Rule added.")}>{had ? "Update" : "Add"}</Button>
+        <Button size="sm" disabled={list && !cells ? !typed : !check.a.replace("=", "").trim()} onClick={() => void onEdit({ type: "check", range: on, check: { ...check, a: list && !cells ? typed : check.a, colors: list ? tones.current : [] } }, check.kind === "list" ? "List added. Click the arrow in a cell, or start typing, to choose." : "Rule added.")}>{had ? "Update" : "Add"}</Button>
       </div>
     </>
   );

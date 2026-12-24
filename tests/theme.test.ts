@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { TONES } from "../src/formula";
 import { contrast, fromLch, mix, over, readable, toLch, worst } from "../src/theme/color";
 import { LOOKS, PLAIN } from "../src/theme/looks";
-import { chromeOf, CODE, ease, findLook, readLook, tokens, type Look, type Mode } from "../src/theme/theme";
+import { chromeOf, CODE, ease, findLook, readLook, sheetVars, tokens, type Look, type Mode } from "../src/theme/theme";
 
 const reads = (color: string | undefined, on: string[], name: string, ratio = 4.5) => assert.ok(worst(color!, on) >= ratio, `${name}: ${color} on ${on} is ${worst(color!, on).toFixed(2)}`);
 
@@ -30,6 +30,14 @@ test("text reads in every theme, however the sliders are set", () => {
     if (!see) continue;
     const cells = stops.map(c => over(vars.surface!, c, 1 - see));
     for (const k of ["cell-foreground", "cell-secondary", "cell-danger", ...CODE.map(c => `cell-${c}`)]) reads(vars[k], cells, `${name} ${k}`);
+  }
+});
+
+test("text reads on a work area of any color", () => {
+  for (const look of [...LOOKS, ...wild]) for (const color of ["#ffffff", "#fbf4e4", "#e4e4e6", "#232a36", "#2a2a2d", "#19191b", "#000000", "#ff0000", "#777777", "#ffff00", "#0000ff"]) {
+    const vars = sheetVars(look, color);
+    assert.equal(vars["cell-fill"], color);
+    for (const k of ["cell-foreground", "cell-secondary", "cell-danger", "cell-accent", ...CODE.map(c => `cell-${c}`)]) reads(vars[k], [color], `${look.name} ${color} ${k}`);
   }
 });
 

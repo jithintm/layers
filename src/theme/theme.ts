@@ -51,7 +51,7 @@ function grainImage(amount: number) {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
-const isDark = (color: string) => toLch(color).l < 0.6;
+export const isDark = (color: string) => toLch(color).l < 0.6;
 /** The slider in Settings, from 0 to 1: light colours get yellower, dark ones lighter. It never turns dark into light. */
 export function ease(color: string, by: number): string {
   if (!by) return color;
@@ -95,6 +95,17 @@ export function tokens(look: Look, mode: Mode, by = 0, see = 0): { dark: boolean
     for (const name of CODE) vars[`cell-${name}`] = on2(p[name]);
   }
   return { dark, vars };
+}
+
+/** The cells in a color of their own, whatever the window looks like. What is written there is checked against it. */
+export function sheetVars(look: Look, color: string): Record<string, string> {
+  const p = paletteOf(look, isDark(color) ? "dark" : "light"), on = (c: string, ratio = 4.5) => readable(c, [color], ratio), written = on(p.text, 7);
+  const vars: Record<string, string> = {
+    cells: color, "cell-fill": color, "cell-foreground": written, "cell-secondary": on(mix(written, color, 0.24), 5.5),
+    "cell-line": faded(written, 0.12), "cell-strong": faded(written, 0.3), "cell-danger": on(p.rose), "cell-accent": on(p.accent),
+  };
+  for (const name of CODE) vars[`cell-${name}`] = on(p[name]);
+  return vars;
 }
 
 export const findLook = (id: string, own: Look[]): Look => own.find((l) => l.id === id) ?? LOOKS.find((l) => l.id === id) ?? LOOKS[0];

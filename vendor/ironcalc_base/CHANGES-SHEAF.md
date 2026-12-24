@@ -7,3 +7,5 @@
 - `src/model.rs`, `extend_to`: filling down or right keeps such text a text too.
 - `src/model.rs`, `get_cell_content`: a cell emptied after holding `'001` no longer reads as an apostrophe.
 - `src/model.rs`: added `is_typed_as_text`.
+- `src/conditional_formatting.rs`, `apply_cf_cell_is`: "equal to" and "not equal to" also compare text and
+  TRUE or FALSE; only numbers were compared. In tall ranges only rows with cells are looked at.

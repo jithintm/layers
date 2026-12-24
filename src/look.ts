@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { PLAIN } from "./theme/looks";
-import { findLook, readLook, tokens, type Look, type Mode } from "./theme/theme";
+import { isHex } from "./theme/color";
+import { findLook, readLook, isDark as darkColor, sheetVars, tokens, type Look, type Mode } from "./theme/theme";
 
 type Colour = [lightness: number, chroma: number, hue: number];
 
@@ -39,6 +40,13 @@ export function setSeeThrough(value: number) {
   applyLook();
 }
 
+/** The work area's own color in light or dark mode. Null: it follows the theme. */
+export const sheetColor = (of: Mode) => { const v = localStorage.getItem(`look.sheet.${of}`); return isHex(v) ? v : null; };
+export function setSheetColor(of: Mode, color: string | null) {
+  if (color) localStorage.setItem(`look.sheet.${of}`, color); else localStorage.removeItem(`look.sheet.${of}`);
+  applyLook();
+}
+
 /** A damaged theme must not stop the app from drawing. */
 function saved(): Look[] {
   try {
@@ -58,7 +66,7 @@ export function saveLooks(id: string, list = own) {
 
 let set: string[] = [];
 export function applyLook() {
-  const root = document.documentElement, now = mode(), picked = look(), vars: Record<string, string> = {};
+  const root = document.documentElement, now = mode(), picked = look(), sheet = sheetColor(now), vars: Record<string, string> = {};
   if (picked.id === PLAIN.id) {
     const t = amount(now) / 100;
     root.dataset.theme = now;
@@ -75,8 +83,9 @@ export function applyLook() {
     root.dataset.look = "";
     // A name the stylesheet does not know switches its own accents off.
     root.dataset.accent = "look";
-    Object.assign(vars, tokens(picked, now, amount(dark) / 100, seeThrough() / 100).vars);
+    Object.assign(vars, tokens(picked, now, amount(dark) / 100, sheet ? 0 : seeThrough() / 100).vars);
   }
+  if (sheet) { root.dataset.sheet = darkColor(sheet) ? "dark" : "light"; Object.assign(vars, sheetVars(picked, sheet)); } else delete root.dataset.sheet;
   for (const name of set) if (!(name in vars)) root.style.removeProperty(`--${name}`);
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(`--${name}`, value);
   set = Object.keys(vars);

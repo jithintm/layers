@@ -16,8 +16,10 @@ export function drawFigure(canvas: HTMLCanvasElement, width: number, height: num
   ctx.scale(scale, scale);
   const css = getComputedStyle(document.documentElement);
   const color = (name: string, other: string) => css.getPropertyValue(name).trim() || other;
-  const ink = color("--foreground", "#191919"), muted = color("--text-secondary", "#666"), grid = color("--border", "#e6e6e6"), surface = color("--surface", "#fff");
-  const own = document.documentElement.dataset.theme === "dark" ? DARK : SLICES;
+  // A chart lies on the work area, so it follows that area's own color.
+  const { sheet, theme } = document.documentElement.dataset, pick = (cell: string, name: string, other: string) => color(sheet ? cell : name, other);
+  const ink = pick("--cell-foreground", "--foreground", "#191919"), muted = pick("--cell-secondary", "--text-secondary", "#666"), grid = pick("--cell-line", "--border", "#e6e6e6"), surface = pick("--cell-fill", "--surface", "#fff");
+  const own = (sheet ?? theme) === "dark" ? DARK : SLICES;
   const points: Point[] = [];
   const clip = (text: string, room: number) => {
     let t = text || "(Blank)";

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/registry/components/button/button";
 import { ContextMenu, type ContextMenuItem } from "@/registry/components/context-menu/context-menu";
-import { api, cellName, columnName, rangeName, workbook, type Cell, type CellLink, type Name, type Range, type Convertible, type Edit, type Info, type Layout, type Matches, type SavedChart, type SaveResult, type Stats } from "./api";
+import { api, cellName, columnName, rangeName, workbook, type Cell, type CellLink, type Choice as ListChoice, type ChoiceList, type Name, type Range, type Convertible, type Edit, type Info, type Layout, type Matches, type SavedChart, type SaveResult, type Stats } from "./api";
 import { bounds, Colored, Grid, ZOOMS, type Editing, type GridHandle, type Selection } from "./grid/Grid";
 import { MAX_COL, MAX_ROW } from "./grid/geometry";
 import { ConfirmDialog, OneDriveDialog, PromptDialog, SortDialog, type Choice, type Question, type SortRequest } from "./ui/Dialogs";
@@ -24,7 +24,7 @@ import { PrintDialog } from "./ui/PrintDialog";
 import { Start } from "./ui/Start";
 import { useReorder } from "./ui/useReorder";
 import { FilterChips } from "./ui/FilterChips";
-import { ListPopup, type Spot } from "./ui/ListPopup";
+import { choiceFor, ListPopup, matching, type Spot } from "./ui/ListPopup";
 import { ChecksPanel, FigurePanel, NamesPanel, SubtotalsPanel, TrendsPanel } from "./ui/AddPanels";
 import { LinkCard, NoteCard, Refusal, SuggestList } from "./ui/CellEditors";
 import { PivotPanel } from "./ui/PivotPanel";
@@ -78,11 +78,18 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   const findBar = useRef<FindHandle>(null);
   const help = useRef<HelpHandle>(null);
   const list = useRef<HelpHandle>(null);
-  const [listing, setListing] = useState<{ sheet: number; r: number; c: number; at: Spot; items: [string, string][] } | null>(null);
+  const [listing, setListing] = useState<{ sheet: number; r: number; c: number; at: Spot; data: string; items: ListChoice[] } | null>(null);
+  /** The list of the cell being typed in, or nothing when it has none. */
+  const [choosing, setChoosing] = useState<(ChoiceList & { key: string }) | null>(null);
+  /** Set by Esc: what is typed then goes in as it is. */
+  const literal = useRef("");
+  /** What was in the cell when typing began. */
+  const began = useRef({ key: "", value: "" });
+  const shut = useRef({ at: "", when: 0 });
   const [card, setCard] = useState<{ kind: "note" | "link"; r: number; c: number; at: Spot } | null>(null);
   const [painting, setPainting] = useState<{ from: Range; keep: boolean } | null>(null);
   /** Entries of the column that start with what is typed so far. */
-  const [suggest, setSuggest] = useState<{ for: string; items: string[]; at: number } | null>(null);
+  const [suggest, setSuggest] = useState<{ for: string; items: string[]; at: number; picked?: boolean } | null>(null);
   const typedBefore = useRef("");
   const [refusal, setRefusal] = useState<{ message: string; at: Spot } | null>(null);
   const entering = useRef<Promise<boolean>>(Promise.resolve(true));
@@ -121,15 +128,18 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
 
   const offered = suggest && editing?.from === "cell" && suggest.for === editing.value ? suggest : null;
   /** What the entry becomes if the user stops typing here: the only match, or the one picked from the list. */
-  const whole = offered ? (offered.at >= 0 ? offered.items[offered.at]! : offered.items.length === 1 ? offered.items[0]! : "") : "";
+  const listKey = editing ? `${dataKey}:${editing.r},${editing.c}` : "";
+  const choices = choosing?.key === listKey ? choosing : null;
+  const sure = !!offered && (offered.at >= 0 ? !choices || choices.strict || !!offered.picked : offered.items.length === 1);
+  const whole = sure ? offered!.items[Math.max(0, offered!.at)]! : "";
   const wholeRef = useRef({ for: "", text: "" });
   wholeRef.current = { for: offered?.for ?? "", text: whole };
 
   function suggestKey(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!offered) return false;
     const to = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-    if (to && offered.items.length > 1) { const n = offered.items.length; setSuggest({ ...offered, at: offered.at < 0 && to < 0 ? n - 1 : (offered.at + to + n) % n }); }
-    else if (e.key === "Escape" || (e.key === "Backspace" && whole)) setSuggest(null);
+    if (to && (offered.items.length > 1 || choices)) { const n = offered.items.length; setSuggest({ ...offered, picked: true, at: choices && !choices.strict && !offered.picked ? (to > 0 ? 0 : n - 1) : offered.at < 0 && to < 0 ? n - 1 : (offered.at + to + n) % n }); }
+    else if (e.key === "Escape" || (e.key === "Backspace" && whole && !choices)) { literal.current = editing!.value; setSuggest(null); }
     else if (e.key === "ArrowRight" && whole) { setEditing({ ...editingRef.current!, value: whole }); setSuggest(null); }
     else return false;
     e.preventDefault();
@@ -143,19 +153,29 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
   function commit(move?: [number, number]): Promise<boolean> {
     let e = editingRef.current;
     if (!e) return entering.current;
-    if (wholeRef.current.text && wholeRef.current.for === e.value) e = { ...e, value: wholeRef.current.text };
+    const picked = wholeRef.current.text && wholeRef.current.for === e.value ? wholeRef.current.text : "";
+    const hasList = e.sheet === sheet && !!current?.lists.some(b => e!.r >= b[0] && e!.r <= b[2] && e!.c >= b[1] && e!.c <= b[3]);
+    const fits = hasList && !(literal.current && literal.current === e.value) ? { picked } : null;
+    literal.current = "";
+    if (picked && !hasList) e = { ...e, value: picked };
     const entry = e, { r, c } = e;
     const checked = !!e.value.trim() && (e.sheet !== sheet || !!current?.checked.some(b => r >= b[0] && r <= b[2] && c >= b[1] && c <= b[3]));
     closeEditor(e, move);
-    const done = entering.current.then(() => enter(entry, checked));
+    const done = entering.current.then(() => enter(entry, checked, fits));
     entering.current = done;
     // Asked again later, there is nothing left that was refused.
     void done.then(() => { if (entering.current === done) entering.current = Promise.resolve(true); });
     return done;
   }
 
-  async function enter(e: Editing, checked: boolean): Promise<boolean> {
+  async function enter(e: Editing, checked: boolean, fits: { picked: string } | null): Promise<boolean> {
     const { r, c } = e;
+    // Looked up here, so typing faster than the list shows still finds the choice.
+    if (fits && e.value.trim() && !e.value.startsWith("=")) {
+      const found = await file.choices(e.sheet, r, c).catch(() => null);
+      const choice = found && choiceFor(found, e.value, fits.picked);
+      if (choice) e = { ...e, value: choice.input };
+    }
     const again = () => {
       if (e.sheet !== sheetRef.current) setSheet(e.sheet);
       setSelection({ r, c, er: r, ec: c });
@@ -194,6 +214,13 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
     const v = editing?.from === "cell" && editing.mode === "enter" ? editing.value : "";
     const grew = v.length > typedBefore.current.length;
     typedBefore.current = v;
+    if (began.current.key !== listKey) began.current = { key: listKey, value: editing?.value ?? "" };
+    if (choices && editing?.from === "cell") {
+      const items = editing.value.startsWith("=") || (literal.current && literal.current === editing.value) ? [] : matching(choices.items, editing.value).map(k => k.text);
+      if ((editing.mode === "enter" || editing.value !== began.current.value) && editing.value && items.length) setSuggest({ for: editing.value, items, at: choices.strict ? 0 : items.findIndex(t => t.toLowerCase() === editing.value.trim().toLowerCase()) });
+      else setSuggest(null);
+      return;
+    }
     if (!v || !grew || v.startsWith("=") || v.includes("\n")) { setSuggest(null); return; }
     const starts = (t: string) => t.length > v.length && t.toLowerCase().startsWith(v.toLowerCase());
     setSuggest(s => { const items = s?.items.filter(starts) ?? []; return items.length ? { for: v, items, at: -1 } : null; });
@@ -203,7 +230,7 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
       if (live && node && node.selectionStart === v.length) setSuggest(items.length ? { for: v, items: items.slice(0, 8), at: -1 } : null);
     }, () => {});
     return () => { live = false; };
-  }, [editing?.value, !!editing]);
+  }, [editing?.value, !!editing, choices]);
   useEffect(() => { setRefusal(null); }, [editing?.value, !editing]);
   useEffect(() => { if (info) file.names().then(setNames, () => {}); }, [info?.revision]);
   useEffect(() => {
@@ -284,14 +311,26 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
     setFilterRequest({ col, values, title: header || `Column ${columnName(col)}`, excluded: current.filter.excluded[col] ?? [] });
   }
 
-  async function openList() {
-    if (listing) return setListing(null);
-    const [r, c] = current?.merges.find(m => selection.r >= m[0] && selection.r <= m[2] && selection.c >= m[1] && selection.c <= m[3]) ?? [selection.r, selection.c];
-    const items = await file.choices(sheet, r, c);
-    setListing({ sheet, r, c, at: grid.current!.spot(r, c), items });
+  async function openList(r0 = selection.r, c0 = selection.c) {
+    const [r, c] = current?.merges.find(m => r0 >= m[0] && r0 <= m[2] && c0 >= m[1] && c0 <= m[3]) ?? [r0, c0];
+    // The press on the arrow has already closed it.
+    const again = shut.current.at === `${sheet}:${r},${c}` && Date.now() - shut.current.when < 250;
+    shut.current.at = "";
+    if (again) return;
+    if (listing && listing.r === r && listing.c === c) return setListing(null);
+    if (!(await commit())) return;
+    if (selection.r !== r || selection.c !== c) setSelection({ r, c, er: r, ec: c });
+    const { items } = await file.choices(sheet, r, c);
+    setListing({ sheet, r, c, data: dataKey, at: grid.current!.spot(r, c), items });
     grid.current?.focus();
   }
-  useEffect(() => setListing(null), [dataKey, selection.r, selection.c, !!editing]);
+  useEffect(() => setListing(l => (l && l.r === selection.r && l.c === selection.c && !editing && l.sheet === sheet && l.data === dataKey ? l : null)), [dataKey, selection.r, selection.c, !!editing]);
+  useEffect(() => {
+    if (!editing || editing.sheet !== sheet || !current?.lists.some(b => editing.r >= b[0] && editing.r <= b[2] && editing.c >= b[1] && editing.c <= b[3])) return;
+    let live = true;
+    file.choices(sheet, editing.r, editing.c).then(list => live && setChoosing({ ...list, key: listKey }), () => {});
+    return () => { live = false; };
+  }, [listKey]);
 
   async function clearFilter(cols: number[]) {
     if (!(await commit())) return;
@@ -829,11 +868,11 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
             ref={grid} api={file} sheet={layout!.sheet} sheetName={sheets[layout!.sheet]?.name ?? ""} layout={shown} dataKey={dataKey} selection={selection} editing={editing}
             zoom={zoom} onZoom={setZoom} marks={marks} mark={found.at && found.at[0] === sheet ? `${found.at[1]},${found.at[2]}` : null}
             hints={hints.filter(h => h.range.sheet === sheet && !later.current.has(`${sheets[sheet]?.name}:${h.range.c0}`))}
-            onHint={h => void openConvert(h.range)} ghost={whole} painting={!!painting} onPainted={painted} onNote={(r, c) => void openCard("note", r, c)} onLink={openLink}
+            onHint={h => void openConvert(h.range)} ghost={editing && whole.toLowerCase().startsWith(editing.value.toLowerCase()) ? whole : ""} painting={!!painting} onPainted={painted} onNote={(r, c) => void openCard("note", r, c)} onLink={openLink}
             onKey={e => {
               if (!editing && painting && e.key === "Escape") { e.preventDefault(); setPainting(null); setMessage(""); return true; }
               return suggestKey(e) || ((list.current ?? help.current)?.key(e) ?? false);
-            }} onList={() => void openList().catch(fail)}
+            }} onList={(r, c) => void openList(r, c).catch(fail)}
             onColumn={c => void commit().then(ok => { if (!ok) return; setSelection({ r: 1, c, er: MAX_ROW, ec: c }); setPanel("column"); })}
             onSelect={setSelection} onEditing={setEditing} onCommit={move => void commit(move)} onEdit={e => void run(e)} onError={fail}
             onFilter={col => void openFilter(col).catch(fail)}
@@ -905,13 +944,13 @@ export default function Workbook({ tab, view, onView, onInfo, onReady, notice }:
           onSave={(to, text) => edit({ type: "link", sheet, r: card.r, c: card.c, to, text: text !== (active.cell?.t ?? "") ? text : null }, "⌘-click the cell to open the link.")}
           onRemove={link ? () => void edit({ type: "unlink", range: { sheet, r0: card.r, c0: card.c, r1: card.r, c1: card.c } }, "Link removed.") : undefined} />;
       })()}
-      {offered && editing && offered.items.length > 1 && <SuggestList at={grid.current!.spot(editing.r, editing.c)} items={offered.items} active={offered.at}
-        onPick={value => { setSuggest(null); const e = { ...editing, value }; editingRef.current = e; setEditing(e); void commit([1, 0]); }} />}
+      {offered && editing && (choices || offered.items.length > 1) && <SuggestList at={grid.current!.spot(editing.r, editing.c)} items={offered.items} active={offered.at} choices={choices?.items}
+        onPick={value => { wholeRef.current = { for: value, text: value }; setSuggest(null); const e = { ...editing, value }; editingRef.current = e; setEditing(e); void commit([1, 0]); }} />}
       {refusal && editing && <Refusal at={refusal.at} text={refusal.message} />}
       {editing && <FormulaHelp others={others} key={`${editing.r},${editing.c}`} ref={help} value={editing.value} field={() => (editing.from === "cell" ? grid.current?.field() ?? null : bar.current)}
         onValue={value => { if (editingRef.current) setEditing({ ...editingRef.current, value }); }} />}
       {listing && listing.sheet === sheet && (
-        <ListPopup ref={list} at={listing.at} items={listing.items} value={active.cell?.t ?? ""} onClose={() => setListing(null)}
+        <ListPopup ref={list} at={listing.at} items={listing.items} value={active.cell?.t ?? ""} onClose={() => { shut.current = { at: `${listing.sheet}:${listing.r},${listing.c}`, when: Date.now() }; setListing(null); }}
           onPick={value => { setListing(null); void run({ type: "input", sheet: listing.sheet, r: listing.r, c: listing.c, value }); }} />
       )}
       <footer className="status">

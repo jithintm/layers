@@ -37,7 +37,11 @@ export interface Figure {
 export interface PivotField { name: string; period: string | null }
 export interface Pivot { source: string; rows: PivotField[]; cols: PivotField[]; values: { op: string; name: string }[]; filters: { name: string; values: string[] }[]; plain: boolean; area: string }
 export interface PivotSource { range: Range; name: string; rows: number; columns: { name: string; kind: "number" | "date" | "text" }[] }
-export interface Check { kind: string; operator: string; a: string; b: string; strict: boolean; message: string; on?: string }
+export interface Check { kind: string; operator: string; a: string; b: string; strict: boolean; message: string; on?: string; colors?: Tint[] }
+/** The colours a cell has while it holds a choice. */
+export interface Tint { choice: string; fill: string; ink: string }
+export interface Choice { text: string; input: string; fill: string | null; ink: string | null }
+export interface ChoiceList { items: Choice[]; strict: boolean }
 export interface Name { name: string; scope: number | null; refers: string; range: Range | null; sheet: string | null }
 export interface Version { id: string; when: number; size: number }
 export interface FilterView { r0: number; c0: number; r1: number; c1: number; active: number[]; excluded: Record<string, string[]>; total: number; shown: number; chips: { col: number; title: string; values: string[]; shown: number; of: number }[] }
@@ -146,6 +150,7 @@ export const api = {
   searchFiles: (query: string) => invoke<QuickFile[]>("search_files", { query }),
   copyImage: (data: string) => invoke<void>("copy_image", { data }),
   saveImage: (path: string, data: string) => invoke<void>("save_image", { path, data }),
+  pictureDone: (id: number, done: { data?: string; range?: Range; whole?: Range; error?: string }) => invoke<void>("picture_done", { id, ...done }),
   openExternal: (path: string) => invoke<void>("open_external", { path }),
   drive: {
     status: () => invoke<{ clientId: string; signedIn: boolean; folder: string | null }>("onedrive_status"),
@@ -164,7 +169,8 @@ export function workbook(tab: number) {
     layout: (sheet: number) => call<Layout>("layout", { sheet }),
     cells: (range: Range) => invoke<Cell[]>("cells", { tab, range }),
     content: (sheet: number, r: number, c: number) => call<string>("content", { sheet, r, c }),
-    choices: (sheet: number, r: number, c: number) => call<[string, string][]>("choices", { sheet, r, c }),
+    choices: (sheet: number, r: number, c: number) => call<ChoiceList>("choices", { sheet, r, c }),
+    listPreview: (sheet: number, text: string) => call<string[]>("list_preview", { sheet, text }),
     stats: (range: Range) => call<Stats>("stats", { range }),
     region: (sheet: number, r: number, c: number) => call<[number, number, number, number]>("region", { sheet, r, c }),
     filterValues: (sheet: number, col: number) => call<FilterValue[]>("filter_values", { sheet, col }),

@@ -16,6 +16,22 @@ export interface Scene {
   /** Cells with a comment, as `row,column`. */
   notes: Set<string>;
   sparks: Map<string, Spark>; links: Set<string>;
+  /** For a picture: only the sheet, without the selection and the arrows. */
+  bare?: boolean;
+}
+
+/** Room for the arrow of a cell with a list, and the narrowest cell that shows one. */
+export const ARROW = 20, ARROW_MIN = 44;
+let ruler: CanvasRenderingContext2D | null = null;
+const fontOf = (font: Cell["s"]["font"]) => `${font.i ? "italic " : ""}${font.b ? "600 " : ""}${Math.max(6, font.sz || 12)}px ${FONT}`;
+/** Whether the arrow goes in the cell. A number that only just fits keeps the room for itself. */
+export function arrowFits(cell: Cell | undefined, width: number) {
+  if (width < ARROW_MIN) return false;
+  if (!cell?.t || cell.k !== "number") return true;
+  ruler ??= document.createElement("canvas").getContext("2d")!;
+  ruler.font = fontOf(cell.s.font);
+  const text = ruler.measureText(cell.t).width;
+  return text <= width - ARROW - 6 || text > width - 8;
 }
 
 /** Runs of grouped rows, and the row under each that folds it. */
@@ -104,7 +120,7 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
   const bg = color("--cell-fill", color("--surface", "#fff")), fg = color("--cell-foreground", color("--foreground", "#111"));
   const line = color("--cell-line", color("--grid-line", color("--border-subtle", "#e5e5e5"))), strong = color("--cell-strong", color("--border-strong", "#bbb"));
   const muted = color("--cell-secondary", color("--text-secondary", "#666")), danger = color("--cell-danger", color("--danger", "#c00"));
-  const accent = color("--accent", "#0f62e6"), found = "#f2a600";
+  const accent = color("--cell-accent", color("--accent", "#0f62e6")), found = "#f2a600";
   const { layout: l, x, y } = s;
   // Cleared first: the background may be see-through, and filling alone would leave what was there.
   const blank = (left: number, top: number, w: number, h: number, fill = bg) => { ctx.clearRect(left, top, w, h); ctx.fillStyle = fill; ctx.fillRect(left, top, w, h); };
@@ -120,6 +136,7 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       for (let r = Math.max(m[0], q.r0); r <= Math.min(m[2], q.r1); r++)
         for (let c = Math.max(m[1], q.c0); c <= Math.min(m[3], q.c1); c++) merged.set(`${r},${c}`, m);
 
+  const listed = (r: number, c: number) => !s.bare && l.lists.some(b => r >= b[0] && r <= b[2] && c >= b[1] && c <= b[3]);
   const fx = HEAD_W + x.start(l.frozenCols + 1), fy = HEAD_H + y.start(l.frozenRows + 1);
   for (const q of visible(s)) {
     const frozenC = q.c1 <= l.frozenCols, frozenR = q.r1 <= l.frozenRows;
@@ -184,12 +201,14 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       if (k) spark(ctx, k, box.left, box.top, box.w, box.h, accent);
     }
 
-    for (const { cell, box, r, c } of items) {
+    for (const { cell, box: all, r, c } of items) {
       if (!cell?.t) continue;
+      // Text ends before the arrow.
+      const room = listed(r, c) && arrowFits(cell, all.w) ? ARROW - 2 : 0, box = { ...all, w: all.w - room };
       const linked = s.links.has(`${r},${c}`);
       const { font, alignment, fill } = cell.s;
       const size = Math.max(6, font.sz || 12);
-      ctx.font = `${font.i ? "italic " : ""}${font.b ? "600 " : ""}${size}px ${FONT}`;
+      ctx.font = fontOf(font);
       const ink = linked && !fill.color ? accent : font.color && !(font.color.toUpperCase() === "#000000" && !fill.color) ? font.color : fill.color ? "#111111" : fg;
       ctx.fillStyle = cell.k === "error" ? danger : ink;
       let align = alignment?.horizontal;
@@ -201,8 +220,8 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       const width = ctx.measureText(text).width;
       if (width > box.w - 8 && !isWrap) {
         if (cell.k === "number") text = "#".repeat(Math.max(1, Math.floor((box.w - 8) / ctx.measureText("#").width)));
-        else if (align === "left" && !merged.has(`${r},${c}`)) {
-          for (let n = c + 1; clipW < width + 8 && n <= q.c1 && !s.cells.get(`${r},${n}`)?.t && !merged.has(`${r},${n}`); n++) {
+        else if (align === "left" && !room && !merged.has(`${r},${c}`)) {
+          for (let n = c + 1; clipW < width + 8 && n <= q.c1 && !s.cells.get(`${r},${n}`)?.t && !merged.has(`${r},${n}`) && !listed(r, n); n++) {
             ctx.save(); blank(box.left + clipW - 1, box.top, 1, box.h - 1, fill.color || bg); ctx.restore();
             clipW += x.sizeOf(n);
           }
@@ -257,6 +276,30 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
       ctx.beginPath(); ctx.moveTo(right - 7, box.top); ctx.lineTo(right, box.top); ctx.lineTo(right, box.top + 7); ctx.fill();
     }
 
+    // Cells with a list show it, also while they are empty.
+    if (!s.bare) {
+      ctx.lineWidth = 1.4; ctx.lineCap = ctx.lineJoin = "round";
+      const drawn = new Set<string>();
+      for (const b of l.lists)
+        for (let r = Math.max(b[0], q.r0); r <= Math.min(b[2], q.r1); r++) {
+          if (!y.sizeOf(r)) continue;
+          for (let c = Math.max(b[1], q.c0); c <= Math.min(b[3], q.c1); c++) {
+            const m = merged.get(`${r},${c}`), key = m ? `${m[0]},${m[1]}` : `${r},${c}`;
+            if (drawn.has(key)) continue;
+            drawn.add(key);
+            const e = rect(m ? { r0: m[0], c0: m[1], r1: m[2], c1: m[3] } : { r0: r, c0: c, r1: r, c1: c });
+            if (e.h < 10 || !arrowFits(s.cells.get(key), e.w)) continue;
+            const cx = e.left + e.w - 10, cy = e.top + e.h / 2, look = s.cells.get(key)?.s;
+            ctx.strokeStyle = look?.fill.color ? look.font.color || "#111111" : muted;
+            ctx.globalAlpha = 0.7;
+            ctx.beginPath(); ctx.moveTo(cx - 3.5, cy - 1.75); ctx.lineTo(cx, cy + 1.75); ctx.lineTo(cx + 3.5, cy - 1.75); ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+        }
+      ctx.lineCap = "butt"; ctx.lineJoin = "miter";
+    }
+
+    if (s.bare) { ctx.restore(); continue; }
     const sel = rect(s.selection);
     const one = s.selection.r0 === s.selection.r1 && s.selection.c0 === s.selection.c1;
     ctx.globalAlpha = one ? 0.06 : 0.1; ctx.fillStyle = accent; ctx.fillRect(sel.left, sel.top, sel.w, sel.h); ctx.globalAlpha = 1;
@@ -300,7 +343,7 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
         const pos = horizontal ? screenX(s, i) : screenY(s, i);
         const size = axis.sizeOf(i);
         if (!size) continue;
-        const selected = horizontal ? i >= s.selection.c0 && i <= s.selection.c1 : i >= s.selection.r0 && i <= s.selection.r1;
+        const selected = !s.bare && (horizontal ? i >= s.selection.c0 && i <= s.selection.c1 : i >= s.selection.r0 && i <= s.selection.r1);
         const [rx, ry, rw, rh] = horizontal ? [pos, 0, size, HEAD_H] : [0, pos, HEAD_W, size];
         blank(rx, ry, rw, rh);
         if (selected) { ctx.globalAlpha = 0.16; ctx.fillStyle = accent; ctx.fillRect(rx, ry, rw, rh); ctx.globalAlpha = 1; }
@@ -338,7 +381,7 @@ export function draw(canvas: HTMLCanvasElement, s: Scene) {
   // Locked rows and columns cast a shadow once something has scrolled under them.
   const shade = (x0: number, y0: number, w: number, h: number, across: boolean) => {
     const fade = ctx.createLinearGradient(x0, y0, across ? x0 + w : x0, across ? y0 : y0 + h);
-    fade.addColorStop(0, `rgb(0 0 0 / ${document.documentElement.dataset.theme === "dark" ? 0.6 : 0.16})`); fade.addColorStop(1, "rgb(0 0 0 / 0)");
+    fade.addColorStop(0, `rgb(0 0 0 / ${(document.documentElement.dataset.sheet ?? document.documentElement.dataset.theme) === "dark" ? 0.6 : 0.16})`); fade.addColorStop(1, "rgb(0 0 0 / 0)");
     ctx.fillStyle = fade; ctx.fillRect(x0, y0, w, h);
   };
   if (l.frozenCols && s.scrollX > 0) shade(fx, 0, 8, s.height, true);

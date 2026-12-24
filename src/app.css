@@ -263,13 +263,16 @@ details[open] > summary { margin-bottom: 10px; }
 @media screen { :root[data-look] body, :root[data-look] .sidebar.floating { background: var(--grain), var(--chrome), var(--surface-muted); } }
 [data-look] .sidebar { border: 0; background: none; }
 /* The sidebar sits on the window colours, so it has its own set, checked against them. Values that mix others are mixed again here. */
-[data-look] .sidebar {
+[data-look] .sidebar, [data-look][data-sheet] :is(.toolbar, .formula-bar, .status, .chips, .recovered) {
   --foreground: var(--side-foreground); --text-secondary: var(--side-text-secondary); --text-muted: var(--side-text-muted);
   --surface: var(--side-surface); --surface-muted: color-mix(in oklab, var(--side-foreground) 7%, transparent); --soft: color-mix(in oklab, var(--side-foreground) 8%, transparent);
   --border: color-mix(in oklab, var(--side-foreground) 14%, transparent); --border-strong: color-mix(in oklab, var(--side-foreground) 24%, transparent);
   --danger: var(--side-danger); color: var(--foreground);
 }
 [data-look] .doc-tab i { background: var(--side-accent); }
+/* The sheet is a little narrower than the window; the toolbar still fits on one row. */
+[data-look] .shell > .book .toolbar { padding-inline: 3px; }
+[data-look] .shell.no-sidebar > .book .toolbar { padding-left: 118px; }
 [data-look] .shell > :is(.book, .loading) { height: auto; margin: 8px 8px 8px 0; overflow: hidden; border: 1px solid color-mix(in oklab, var(--side-foreground) 10%, transparent); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
 /* Without the sidebar the window buttons sit on the sheet, so it fills the window. */
 [data-look] .no-sidebar > :is(.book, .loading) { margin: 0; border: 0; border-radius: 0; }
@@ -322,3 +325,28 @@ span.fact:hover { background: none; }
 .icon-menu { display: inline-flex; }
 :root .toolbar .icon-menu button[aria-haspopup="menu"] { gap: 0; padding-inline: 6px 4px; }
 :root .toolbar button:is([aria-label="Fewer decimals"], [aria-label="More decimals"]) { padding-inline: 4px; }
+.chip { display: inline-block; max-width: 100%; box-sizing: border-box; padding: 1px 8px; overflow: hidden; border-radius: 6px; text-overflow: ellipsis; vertical-align: top; }
+.help li .chip { color: inherit; }
+.choice-rows ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.choice-row { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.choice-row input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--soft); color: inherit; font: inherit; }
+.choice-row input:focus { border-color: var(--accent); outline: none; }
+.choice-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tint { flex: none; width: 20px; height: 20px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: transparent; cursor: pointer; }
+.tint[data-none] { background: linear-gradient(to top right, transparent calc(50% - 0.7px), var(--text-secondary) calc(50% - 0.7px), var(--text-secondary) calc(50% + 0.7px), transparent calc(50% + 0.7px)); }
+.tint:is(:focus-visible, [aria-pressed="true"], [aria-expanded="true"]) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tints { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 6px 28px; }
+.choice-actions { display: flex; gap: 4px; margin-top: 6px; }
+/* The work area in a color of its own: the cells are a solid sheet, and the window colors are everywhere around it. */
+:root { --top-foreground: var(--foreground); --top-secondary: var(--text-secondary); --top-muted: var(--text-muted); --top-surface: var(--surface); --top-surface-muted: var(--surface-muted); --top-soft: var(--soft); --top-border: var(--border); --top-border-strong: var(--border-strong); --top-danger: var(--danger); }
+[data-sheet] :is(.cell-editor, .filter-button, .head-button) { --surface: var(--cell-fill); --foreground: var(--cell-foreground); --text-secondary: var(--cell-secondary); --border-strong: var(--cell-strong); }
+[data-sheet] .figure { --surface: var(--cell-fill); --surface-raised: var(--cell-fill); --foreground: var(--cell-foreground); --text-secondary: var(--cell-secondary); --border: var(--cell-line); --border-strong: var(--cell-strong); color: var(--foreground); }
+[data-look][data-sheet] .expand { color: var(--side-text-secondary); }
+[data-look][data-sheet] .shell > .book { margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+[data-look][data-sheet] :is(.toolbar, .formula-bar, .status, .chips, .recovered, .middle) { background: none; }
+[data-look][data-sheet] .grid { outline-color: color-mix(in oklab, var(--side-foreground) 16%, transparent); }
+/* These open on top of the bars, on a background of their own. */
+[data-look][data-sheet] :is(.toolbar, .formula-bar, .status) :is(.help, .tab-colors) {
+  --foreground: var(--top-foreground); --text-secondary: var(--top-secondary); --text-muted: var(--top-muted); --surface: var(--top-surface); --surface-muted: var(--top-surface-muted);
+  --soft: var(--top-soft); --border: var(--top-border); --border-strong: var(--top-border-strong); --danger: var(--top-danger); color: var(--foreground);
+}

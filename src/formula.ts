@@ -15,11 +15,14 @@ const COLORS = {
 };
 /** The theme colours that stand in for the ones above, in the same order. */
 export const TONES = ["sky", "amber", "violet", "teal", "rose", "green"] as const;
-export const referenceColor = (index: number) => {
+export const referenceColor = (index: number, bar = false) => {
   const root = document.documentElement, list = COLORS[root.dataset.theme === "dark" ? "dark" : "light"];
   // The canvas needs the colour itself, not the name of a variable.
+  const css = getComputedStyle(root), tone = TONES[index % TONES.length], own = "sheet" in root.dataset;
+  if (own && !bar) return css.getPropertyValue(`--cell-${tone}`).trim();
   if ("look" in root.dataset) {
-    const css = getComputedStyle(root), tone = TONES[index % TONES.length];
+    // Around a sheet with its own color, the formula bar is on the window colors.
+    if (own) return css.getPropertyValue(`--side-${tone}`).trim();
     return (css.getPropertyValue(`--cell-${tone}`) || css.getPropertyValue(`--tone-${tone}`)).trim();
   }
   return list[index % list.length]!;

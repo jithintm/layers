@@ -51,7 +51,7 @@ The Insert button, and the Insert menu, add these. Each is one ⌘Z and is saved
 - **Subtotals** and **groups**: a total under each group, and arrows beside the row numbers to fold rows.
 - **Charts on the sheet**: column, bar, line and pie. Charts made in Excel show where Excel put them; kinds Layers can't draw show as an empty frame and stay in the file.
 - **Trend lines**: small charts inside cells.
-- **Dropdown lists and rules**: what may be typed in a cell. Anything else is refused, or asked about.
+- **Dropdown lists**: every cell with a list has an arrow (or ⌥↓). Start typing to narrow the list, then Enter. Give each choice a color; colors are saved as ordinary color rules, so Excel shows them too. Anything not on the list is refused, or asked about. **Rules** do the same for numbers, dates and text length.
 - **Comments** (⇧F2), **links** (⌘K; ⌘-click opens one, only web and mail addresses) and **names** for ranges. Typing a new name in the address box names the selection. Conversations made in Excel can be read, not changed.
 
 ## Saving by itself and earlier versions
@@ -78,7 +78,7 @@ Enter commits. Shift+Enter or Option+Enter adds a line inside the cell.
 
 ⌘, opens Settings. Layers follows the light or dark mode of your Mac; choose Light or Dark there to set it for Layers alone. The slider below makes light mode yellower, or dark mode lighter; each remembers its own setting.
 
-Themes (in the Layers menu, or the button in Settings) has 23 looks, from gradients such as Aurora and Sunset to Catppuccin, Nord and Rosé Pine, each in light and dark. Customize makes your own: the sheet's background, text, grid lines and accent, the colors of cells named in a formula, and the window gradient. See-through cells lets the window colors show behind the cells. Text is adjusted until it reads, whatever you pick; cells with their own colors, printing and saved charts are not touched.
+Themes (in the Layers menu, or the button in Settings) has 23 looks, from gradients such as Aurora and Sunset to Catppuccin, Nord and Rosé Pine, each in light and dark. Customize makes your own: the sheet's background, text, grid lines and accent, the colors of cells named in a formula, and the window gradient. See-through cells lets the window colors show behind the cells. Work area > Own color does the opposite: the cells become one solid color, and the gradient stays around them. Text is adjusted until it reads, whatever you pick; cells with their own colors, printing and saved charts are not touched.
 
 You can also pick the Dusk or Night app icon. It changes in the Dock at once and on the app itself, so it stays after you quit and after updates.
 
@@ -96,7 +96,7 @@ To publish: raise `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.tom
 
 ## Agents
 
-Claude Code and other agents that speak MCP can read, total and edit the workbooks open in Layers, unsaved changes included. No AI is built in, and this is off until you turn it on:
+Claude Code and other agents that speak MCP can read, total and edit the workbooks open in Layers, unsaved changes included, and get a picture of cells to check how they look. No AI is built in, and this is off until you turn it on:
 
 1. In the menu bar, choose Layers, Allow AI Agents.
 2. Add Layers to your agent. For Claude Code:

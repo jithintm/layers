@@ -323,3 +323,27 @@ fn speaks_both_protocol_versions() {
     assert_eq!(call("undo")["result"]["isError"], true);
     assert_eq!(call("nope")["error"]["code"], -32602);
 }
+
+#[test]
+fn a_picture_is_asked_for_and_sent_as_one() {
+    let (mut tabs, id) = table();
+    let all = ask(&mut tabs, "see_cells", json!({ "workbook": id })).unwrap();
+    assert_eq!((all["asked"].as_str(), all["tab"].as_u64()), (Some("A1:D5"), Some(id as u64)));
+    let part = ask(&mut tabs, "see_cells", json!({ "workbook": id, "range": "B2:F9" })).unwrap();
+    assert_eq!((part["asked"].as_str(), part["name"].as_str()), (Some("B2:F9"), Some("Sheet1")));
+    assert!(ask(&mut tabs, "see_cells", json!({ "workbook": id, "sheet": "Nope" })).is_err());
+
+    let (send, receive) = sync_channel(1);
+    lock(&WANTED).1.get_or_insert_default().insert(9_999, send);
+    picture_done(9_999, Some("data:image/png;base64,QUJD".into()), Some(parse_range(0, "A1:B2").unwrap()), None, None);
+    let mut painted = receive.recv().unwrap().unwrap();
+    assert_eq!(painted, json!({ "png": "QUJD", "range": "A1:B2", "whole": null }));
+    picture_done(9_999, None, None, None, Some("late".into()));
+
+    painted["sheet"] = json!("Sheet1");
+    painted["cut"] = json!("A1:B900");
+    let run = |_: &str, _: &Value| Ok(painted.clone());
+    let reply = mcp::respond(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "see_cells" } }), &run).unwrap();
+    assert_eq!(reply["result"]["content"][0], json!({ "type": "image", "data": "QUJD", "mimeType": "image/png" }));
+    assert!(reply["result"]["content"][1]["text"].as_str().unwrap().starts_with("Sheet1!A1:B2 of A1:B900"));
+}

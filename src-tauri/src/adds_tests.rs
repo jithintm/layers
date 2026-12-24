@@ -459,3 +459,75 @@ fn groups_fold_under_a_filter() {
     assert!(shut(&d).is_empty());
     assert!(shut(&again(&d, Some(&original))).is_empty());
 }
+
+#[test]
+fn choices_have_colors_that_excel_shows_too() {
+    let tint = |choice: &str, fill: &str| json!({ "choice": choice, "fill": fill, "ink": "#006100" });
+    let fill = |d: &Doc, s: u32, r: i32, c: i32| {
+        let cells = serde_json::to_value(d.cells(Range { sheet: s, ..at(r, c, r, c) }).unwrap()).unwrap();
+        cells[0]["s"]["fill"]["color"].as_str().unwrap_or("").to_string()
+    };
+    let list = |a: &str, colors: Value| json!({ "kind": "list", "operator": null, "a": a, "strict": true, "colors": colors });
+    for opened in [false, true] {
+        let mut d = doc(&[&["Task", "Status", "Code"], &["a", "Done", "'001"], &["b", "To do", "1"]]);
+        let original = plain(&d);
+        if opened {
+            d = open_bytes("a.xlsx", &original).unwrap().doc;
+        }
+        // One of the user's own, on more than the list.
+        edit(&mut d, json!({ "type": "rule", "range": at(1, 1, 3, 3), "rule": { "type": "CellIs", "operator": "Equal", "formula": "\"Done\"", "formula2": null, "format": { "fill": { "color": "#111111" } }, "stop_if_true": false } }));
+        let steps = d.mark();
+        edit(&mut d, json!({ "type": "check", "range": at(2, 2, 100, 2), "check": list("To do\nDone\n5", json!([tint("Done", "#C6EFCE"), tint("5", "#FFEB9C")])) }));
+        assert_eq!(d.mark(), steps + 1);
+        assert_eq!((fill(&d, 0, 2, 2).as_str(), fill(&d, 0, 3, 2).as_str()), ("#C6EFCE", ""));
+        // Below everything that was filled in when the list was made.
+        d.set_input(0, 90, 2, "Done").unwrap();
+        d.set_input(0, 91, 2, "5").unwrap();
+        assert_eq!((fill(&d, 0, 90, 2).as_str(), fill(&d, 0, 91, 2).as_str()), ("#C6EFCE", "#FFEB9C"));
+        edit(&mut d, json!({ "type": "structure", "sheet": 0, "op": "insertRows", "at": 1, "count": 1 }));
+        edit(&mut d, json!({ "type": "sheet", "op": "duplicate", "sheet": 0, "name": "" }));
+        let back = again(&d, opened.then_some(original.as_slice()));
+        for s in [0, 1] {
+            assert_eq!(fill(&back, s, 92, 2), "#FFEB9C", "sheet {s}");
+            assert_eq!(back.check_at(s, 50, 2)["colors"], json!([tint("5", "#FFEB9C"), tint("Done", "#C6EFCE")]));
+            assert_eq!(back.choice_list(s, 50, 2).unwrap()["items"][1], json!({ "text": "Done", "input": "Done", "fill": "#C6EFCE", "ink": "#006100" }));
+        }
+        // Part of it becomes another list: the rest keeps its colours, and so does the user's rule.
+        edit(&mut d, json!({ "type": "check", "range": at(3, 2, 10, 2), "check": list("Done\nLate", json!([tint("Late", "#FFC7CE")])) }));
+        assert_eq!((fill(&d, 0, 3, 2).as_str(), fill(&d, 0, 91, 2).as_str()), ("#111111", "#C6EFCE"));
+        // Without colours in the request, they stay.
+        edit(&mut d, json!({ "type": "check", "range": at(11, 2, 101, 2), "check": { "kind": "list", "operator": null, "a": "To do\nDone\n5", "strict": false } }));
+        assert_eq!(fill(&d, 0, 91, 2), "#C6EFCE");
+        edit(&mut d, json!({ "type": "check", "range": at(3, 2, 101, 2), "check": null }));
+        assert_eq!((fill(&d, 0, 91, 2).as_str(), fill(&d, 0, 3, 2).as_str(), d.rules(0).unwrap().as_array().unwrap().len()), ("", "#111111", 1));
+        d.undo().unwrap();
+        assert_eq!(fill(&d, 0, 91, 2), "#C6EFCE");
+    }
+    // From cells: text that looks like a number is not that number.
+    let mut d = doc(&[&["'001", "", "'001"], &["1", "", "1"]]);
+    edit(&mut d, json!({ "type": "check", "range": at(1, 3, 9, 3), "check": list("=A1:A2", json!([tint("001", "#FFEB9C")])) }));
+    assert_eq!((fill(&d, 0, 1, 3).as_str(), fill(&d, 0, 2, 3).as_str()), ("#FFEB9C", ""));
+    assert_eq!(d.list_preview(0, "=A1:A2").unwrap(), ["001", "1"]);
+}
+
+/// Only when asked for: `cargo test --release colored_column -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn how_long_typing_takes_in_a_colored_column() {
+    let mut d = Doc::blank().unwrap();
+    let rows: Vec<Vec<String>> = (1..=50_000).map(|r| vec![format!("Task {r}"), ["To do", "Done", "Late"][r % 3].into(), r.to_string()]).collect();
+    d.add_table("Big", &rows).unwrap();
+    let colors: Vec<Value> = ["To do", "Done", "Late", "A", "B", "C"].iter().map(|c| json!({ "choice": c, "fill": "#C6EFCE", "ink": "#006100" })).collect();
+    let time = |d: &mut Doc, what: &str| {
+        let began = std::time::Instant::now();
+        d.set_input(1, 9, 2, "Done").unwrap();
+        println!("  typed: {:?}", began.elapsed());
+        d.cells(Range { sheet: 1, r0: 1, c0: 1, r1: 45, c1: 20 }).unwrap();
+        println!("{what}: {:?}", began.elapsed());
+    };
+    time(&mut d, "without");
+    let began = std::time::Instant::now();
+    edit(&mut d, json!({ "type": "check", "range": { "sheet": 1, "r0": 1, "c0": 2, "r1": crate::doc::MAX_ROW, "c1": 2 }, "check": { "kind": "list", "operator": null, "a": "To do\nDone\nLate\nA\nB\nC", "strict": true, "colors": colors } }));
+    println!("making it: {:?}", began.elapsed());
+    time(&mut d, "with six colors on 50,000 rows");
+}

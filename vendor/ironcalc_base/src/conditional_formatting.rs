@@ -598,6 +598,77 @@ impl<'a> Model<'a> {
         stop_if_true: bool,
         ranges: &[(i32, i32, i32, i32)],
     ) {
+        // A whole column has few rows with cells in it, and only those can match.
+        let data_rows = match self.workbook.worksheet(sheet) {
+            Ok(ws) if ranges.iter().any(|&(r1, _, r2, _)| r2 - r1 > 2_000) => ws.sheet_data.rows(),
+            _ => Vec::new(),
+        };
+        let rows_of = |r1: i32, r2: i32| -> Vec<i32> {
+            if r2 - r1 > 2_000 {
+                data_rows
+                    .iter()
+                    .copied()
+                    .filter(|r| (r1..=r2).contains(r))
+                    .collect()
+            } else {
+                (r1..=r2).collect()
+            }
+        };
+
+        // Text and TRUE or FALSE are equal or not; text ignores case, as in Excel.
+        if matches!(operator, ValueOperator::Equal | ValueOperator::NotEqual) {
+            let body = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
+            let sheet_name = match self.workbook.worksheets.get(sheet as usize) {
+                Some(ws) => ws.get_name(),
+                None => return,
+            };
+            let anchor = ranges.first().map_or((1, 1), |r| (r.0, r.1));
+            let node = self.parse_internal_formula(
+                body,
+                &CellReferenceRC {
+                    sheet: sheet_name,
+                    row: anchor.0,
+                    column: anchor.1,
+                },
+            );
+            let ctx = CellReferenceIndex {
+                sheet,
+                row: anchor.0,
+                column: anchor.1,
+            };
+            let wanted = match self.evaluate_node_in_context(&node, ctx) {
+                CalcResult::String(text) => Some(CellValue::String(text.to_lowercase())),
+                CalcResult::Boolean(b) => Some(CellValue::Boolean(b)),
+                _ => None,
+            };
+            if let Some(wanted) = wanted {
+                for &(r1, c1, r2, c2) in ranges {
+                    for row in rows_of(r1, r2) {
+                        for col in c1..=c2 {
+                            let same = match (self.get_cell_value_by_index(sheet, row, col), &wanted) {
+                                (Ok(CellValue::String(a)), CellValue::String(b)) => {
+                                    a.to_lowercase() == *b
+                                }
+                                (Ok(CellValue::Boolean(a)), CellValue::Boolean(b)) => a == *b,
+                                (Ok(CellValue::None) | Err(_), _) => continue,
+                                _ => false,
+                            };
+                            if same == matches!(operator, ValueOperator::Equal) {
+                                self.update_cf_cache(
+                                    sheet,
+                                    row,
+                                    col,
+                                    CfCellResult::Dxf(dxf_id),
+                                    stop_if_true,
+                                );
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
         let threshold = match self.evaluate_formula(formula, sheet) {
             Some(v) => v,
             None => return,
@@ -605,7 +676,7 @@ impl<'a> Model<'a> {
         let threshold2 = formula2.and_then(|f| self.evaluate_formula(f, sheet));
 
         for &(r1, c1, r2, c2) in ranges {
-            for row in r1..=r2 {
+            for row in rows_of(r1, r2) {
                 for col in c1..=c2 {
                     if let Ok(CellValue::Number(v)) = self.get_cell_value_by_index(sheet, row, col)
                     {

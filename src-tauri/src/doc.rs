@@ -299,6 +299,17 @@ pub struct NewCheck {
     pub strict: bool,
     #[serde(default)]
     pub message: String,
+    /// The colours of a list's choices. Without it, colours stay as they are.
+    #[serde(default)]
+    pub colors: Option<Vec<Tint>>,
+}
+
+/// What a cell looks like while it holds one of its list's choices.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Tint {
+    pub choice: String,
+    pub fill: String,
+    pub ink: String,
 }
 
 /// One undo step: how many engine steps it took, and the filters to put back with it.

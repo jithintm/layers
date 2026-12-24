@@ -1,12 +1,13 @@
 //! Changes to what a sheet holds besides its cells, and the bigger tools built on them.
 use ironcalc_base::cell::CellValue;
-use ironcalc_base::types::{Color, Link, Style};
+use ironcalc_base::cf_types::{CfRule, CfRuleInput, ValueOperator};
+use ironcalc_base::types::{Color, Dxf, DxfFont, Fill, Link, Style};
 use serde::Serialize;
 use serde_json::{json, Value};
 use xlsx_patch::charts::{self, Chart, ChartSpec, SeriesSpec};
 use xlsx_patch::refs::format_sheet_qualifier;
 
-use crate::doc::{shift_names, Doc, NewCheck, Op, Range, Res, SortKey, MAX_ROW};
+use crate::doc::{shift_names, Doc, NewCheck, Op, Range, Res, SortKey, Tint, MAX_ROW};
 use crate::extras::{cell, moved, outside, spell, Check, Extra, Figure, Note, Spark};
 
 /// Why something typed was turned away.
@@ -29,6 +30,18 @@ pub struct LinkView {
 }
 
 const DEEPEST: u8 = 7;
+
+/// What an "equal to" colour rule compares with.
+fn equal_to(rule: &CfRule) -> Option<String> {
+    match rule {
+        CfRule::CellIs { operator: ValueOperator::Equal, formula, .. } => Some(formula.trim_start_matches('=').to_string()),
+        _ => None,
+    }
+}
+
+fn equals(formula: String, format: Dxf) -> CfRuleInput {
+    CfRuleInput::CellIs { operator: ValueOperator::Equal, formula, formula2: None, format, stop_if_true: false }
+}
 
 /// A look as the settings that can be put on a whole column. Borders are not among them.
 fn parts_of(look: &Style) -> Vec<(&'static str, String)> {
@@ -107,8 +120,173 @@ impl Doc {
         })
     }
 
+    /// Puts a rule on cells, with the colours of its choices, or takes both away. All of it is one step.
     pub fn set_check(&mut self, range: Range, new: Option<NewCheck>) -> Res<()> {
+        let colors = match &new {
+            Some(n) => n.colors.clone(),
+            None => Some(Vec::new()),
+        };
         let check = new.map(|n| self.checked(range, n)).transpose()?;
+        let mark = self.mark();
+        let work = || {
+            if let Some(colors) = colors {
+                self.color_choices(range, check.as_ref(), &colors)?;
+            }
+            self.place_check(range, check)
+        };
+        let done = work();
+        if done.is_err() {
+            self.back_to(mark)?;
+        } else {
+            self.join(mark);
+        }
+        done
+    }
+
+    /// Colours are ordinary "equal to" colour rules, so Excel shows them too.
+    /// Only the ones that belong to a list on these cells are replaced.
+    fn color_choices(&mut self, range: Range, check: Option<&Check>, colors: &[Tint]) -> Res<()> {
+        let sheet = range.sheet;
+        let mut gone = Vec::new();
+        for old in self.extra().get(sheet as usize).map(|x| x.checks.clone()).unwrap_or_default() {
+            if old.kind() != "list" || outside(&old.on, &range) == old.on {
+                continue;
+            }
+            let words = self.literals(sheet, &old)?;
+            for k in self.model.get_conditional_formatting_list(sheet)? {
+                let Some(word) = equal_to(&k.cf_rule) else { continue };
+                let own = words.iter().any(|w| w.1 == word)
+                    && crate::extras::boxes(&old.on)
+                        .into_iter()
+                        .fold(k.range.clone(), |left, b| {
+                            let [r0, c0, r1, c1] = b.map(|n| n as i32);
+                            outside(&left, &Range { sheet, r0, c0, r1, c1 })
+                        })
+                        .is_empty();
+                let left = outside(&k.range, &range);
+                if own && left != k.range && !gone.iter().any(|(i, _)| *i == k.index) {
+                    gone.push((k.index, left));
+                }
+            }
+        }
+        let mut fresh = Vec::new();
+        if let Some(check) = check {
+            let words = self.literals(sheet, check)?;
+            for tint in colors {
+                let Some((_, word)) = words.iter().find(|w| w.0 == tint.choice.trim()) else { continue };
+                if fresh.iter().any(|(w, _)| w == word) {
+                    continue;
+                }
+                let format = Dxf {
+                    fill: Some(Fill { color: Color::from_param(&tint.fill)? }),
+                    font: Some(DxfFont { color: Color::from_param(&tint.ink)?, ..DxfFont::default() }),
+                    ..Dxf::default()
+                };
+                fresh.push((word.clone(), format));
+            }
+        }
+        if gone.is_empty() && fresh.is_empty() {
+            return Ok(());
+        }
+        // From the end, so the numbers of the others stay right.
+        gone.sort_by_key(|g| std::cmp::Reverse(g.0));
+        let on = spell(range.r0, range.c0, range.r1, range.c1);
+        self.action(|m, n| {
+            for (index, left) in gone {
+                let index = index as u32;
+                if left.is_empty() {
+                    m.delete_conditional_formatting(sheet, index)?;
+                } else {
+                    let rule = m.get_conditional_formatting_list(sheet)?.into_iter().find(|k| k.index == index as usize);
+                    let Some(formula) = rule.as_ref().and_then(|k| equal_to(&k.cf_rule)) else { continue };
+                    let format = m.get_dxf_for_conditional_formatting(sheet, index)?.unwrap_or_default();
+                    m.update_conditional_formatting(sheet, index, &left, equals(formula, format))?;
+                }
+                *n += 1;
+            }
+            for (word, format) in fresh {
+                m.add_conditional_formatting(sheet, &on, equals(word, format))?;
+                *n += 1;
+            }
+            Ok(())
+        })
+    }
+
+    /// The choices of a list, and each as a colour rule compares it.
+    fn literals(&self, sheet: u32, check: &Check) -> Res<Vec<(String, String)>> {
+        let first = crate::extras::boxes(&check.on).first().map_or((1, 1), |b| (b[0] as i32, b[1] as i32));
+        let entries = self.entries(sheet, check, first.0, first.1)?.unwrap_or_default();
+        Ok(entries
+            .into_iter()
+            .map(|(label, input)| {
+                let quoted = |t: &str| format!("\"{}\"", t.replace('"', "\"\""));
+                let word = if let Some(text) = input.strip_prefix('\'') {
+                    quoted(text)
+                } else if self.as_text(&input) == input {
+                    quoted(&input)
+                } else if let Ok(n) = input.replace(',', "").parse::<f64>() {
+                    n.to_string()
+                } else if let Some(n) = input.strip_suffix('%').and_then(|t| t.trim().parse::<f64>().ok()) {
+                    (n / 100.0).to_string()
+                } else if let Some((n, _)) = crate::tools::date(&input, true) {
+                    n.to_string()
+                } else if ["TRUE", "FALSE"].contains(&input.to_uppercase().as_str()) {
+                    input.to_uppercase()
+                } else {
+                    quoted(&input)
+                };
+                (label, word)
+            })
+            .collect())
+    }
+
+    /// What a cell's list offers, with the colour of each choice, and whether anything else is refused.
+    pub fn choice_list(&self, sheet: u32, r: i32, c: i32) -> Res<Value> {
+        let items = self.choices(sheet, r, c)?;
+        let check = self.extra().get(sheet as usize).and_then(|x| x.checks.iter().find(|k| k.kind() == "list" && k.covers(r, c)));
+        let Some(check) = check else { return Err("This cell has no list.".into()) };
+        let colors = self.colors_of(sheet, check, r, c)?;
+        let items: Vec<Value> = items.into_iter().map(|(text, input)| {
+            let color = colors.iter().find(|k| k.0 == text).map(|k| &k.1);
+            json!({ "text": text, "input": input, "fill": color.map(|k| &k.0), "ink": color.map(|k| &k.1) })
+        }).collect();
+        let strict = check.flag("showErrorMessage") && check.attrs.get("errorStyle").is_none_or(|s| s == "stop");
+        Ok(json!({ "items": items, "strict": strict }))
+    }
+
+    /// Each choice that has a colour at a cell: its fill and its text colour.
+    fn colors_of(&self, sheet: u32, check: &Check, r: i32, c: i32) -> Res<Vec<(String, (String, String))>> {
+        let words = self.literals(sheet, check)?;
+        let mut out: Vec<(String, (String, String))> = Vec::new();
+        for k in self.model.get_conditional_formatting_list(sheet)? {
+            let here = Check { on: k.range.clone(), ..Check::default() }.covers(r, c);
+            let Some(word) = equal_to(&k.cf_rule).filter(|_| here) else { continue };
+            let Some(look) = self.model.get_dxf_for_conditional_formatting(sheet, k.index as u32)? else { continue };
+            let hex = |c: Option<&Color>| match c {
+                Some(Color::Rgb(hex)) => hex.clone(),
+                _ => String::new(),
+            };
+            let fill = hex(look.fill.as_ref().map(|f| &f.color));
+            if fill.is_empty() {
+                continue;
+            }
+            for (label, _) in words.iter().filter(|w| w.1 == word) {
+                if !out.iter().any(|o| o.0 == *label) {
+                    out.push((label.clone(), (fill.clone(), hex(look.font.as_ref().map(|f| &f.color)))));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// What a list would offer before it is made: `text` is `=A2:A9`, or a name.
+    pub fn list_preview(&self, sheet: u32, text: &str) -> Res<Vec<String>> {
+        let new = NewCheck { kind: "list".into(), operator: None, a: text.into(), b: String::new(), strict: true, message: String::new(), colors: None };
+        let check = self.checked(Range { sheet, r0: 1, c0: 1, r1: 1, c1: 1 }, new)?;
+        Ok(self.entries(sheet, &check, 1, 1)?.unwrap_or_default().into_iter().map(|k| k.0).collect())
+    }
+
+    fn place_check(&mut self, range: Range, check: Option<Check>) -> Res<()> {
         self.change_extra(range.sheet, |x| {
             for old in &mut x.checks {
                 let left = outside(&old.on, &range);
@@ -225,6 +403,8 @@ impl Doc {
             "strict": check.attrs.get("errorStyle").is_none_or(|s| s == "stop"),
             "message": check.attrs.get("error").cloned().unwrap_or_default(),
             "on": check.on,
+            "colors": self.colors_of(sheet, check, r, c).unwrap_or_default().into_iter()
+                .map(|(choice, (fill, ink))| json!({ "choice": choice, "fill": fill, "ink": ink })).collect::<Vec<_>>(),
         })
     }
 

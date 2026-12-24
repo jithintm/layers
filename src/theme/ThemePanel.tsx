@@ -7,7 +7,7 @@ import Slider from "@/registry/components/slider/slider";
 import { Icon } from "@/registry/lib/icons";
 import { api } from "../api";
 import { TONES } from "../formula";
-import { look as current, looks, mode as system, saveLooks, seeThrough, setSeeThrough, useLook } from "../look";
+import { look as current, looks, mode as system, saveLooks, seeThrough, setSeeThrough, setSheetColor, sheetColor, useLook } from "../look";
 import { Appearance } from "./Appearance";
 import { fromLch, toLch } from "./color";
 import { LOOKS, PLAIN } from "./looks";
@@ -18,6 +18,9 @@ import s from "./theme.module.css";
 
 const uid = () => crypto.randomUUID();
 const SHEET: [keyof Palette, string][] = [["surface", "Background"], ["text", "Text"], ["lines", "Grid lines"], ["accent", "Accent"], ["rose", "Errors"]];
+
+/** For the work area. Light ones first; either can be used in both modes. */
+const PAPERS: [name: string, color: string][] = [["White", "#ffffff"], ["Paper", "#fbf4e4"], ["Mist", "#eef2f6"], ["Soft gray", "#e4e4e6"], ["Slate", "#232a36"], ["Graphite", "#2a2a2d"], ["Charcoal", "#19191b"], ["Black", "#000000"]];
 
 const Card = memo(function Card({ look, mode, active }: { look: Look; mode: Mode; active: boolean }) {
   const vars = useMemo(() => tokens(look, mode).vars, [look, mode]);
@@ -45,7 +48,7 @@ function Swatch({ label, color, ideas, onChange, reset }: { label: string; color
 /** Floats beside the work instead of covering it, so every change is seen on the real app. */
 export function ThemePanel({ onClose }: { onClose(): void }) {
   useLook();
-  const mine = looks(), look = current(), own = mine.includes(look), mode = system();
+  const mine = looks(), look = current(), own = mine.includes(look), mode = system(), sheet = sheetColor(mode);
   const panel = useRef<HTMLDivElement>(null), [opener] = useState(() => document.activeElement as HTMLElement | null);
   const [view, setView] = useState<"browse" | "customize">("browse");
   const [note, setNote] = useState<{ text: string; undo?(): void } | null>(null);
@@ -98,7 +101,18 @@ export function ThemePanel({ onClose }: { onClose(): void }) {
       </header>
       <div className={s.modes}>
         <Appearance />
-        {look !== PLAIN && <Slider label="See-through cells" showValue={false} value={seeThrough()} min={0} max={100} step={5} format={n => `${n}%`} onValueChange={(n: number) => setSeeThrough(n)} />}
+        <div className={s.sheet}>
+          <span>Work area</span>
+          <SegmentedControl label="Work area" value={sheet ? "own" : "theme"} onValueChange={v => setSheetColor(mode, v === "own" ? sheet ?? (mode === "dark" ? "#19191b" : "#ffffff") : null)} options={[{ value: "theme", label: "From theme" }, { value: "own", label: "Own color" }]} />
+        </div>
+        {sheet && <div className={s.papers} role="group" aria-label={`Work area color in ${mode} mode`}>
+          {PAPERS.map(([name, color]) => <button key={name} type="button" aria-label={name} title={name} aria-pressed={sheet === color} style={{ background: color }} onClick={() => setSheetColor(mode, color)} />)}
+          <Popover>
+            <PopoverTrigger className={s.any} aria-label="Another color" title="Another color" aria-pressed={!PAPERS.some(k => k[1] === sheet)}><Icon icon={Add01Icon} size={14} /></PopoverTrigger>
+            <PopoverContent side="left" className={s.picker} aria-label="Work area color"><Picker value={sheet} onChange={color => setSheetColor(mode, color)} ideas={look.colors} /></PopoverContent>
+          </Popover>
+        </div>}
+        {!sheet && look !== PLAIN && <Slider label="See-through cells" showValue={false} value={seeThrough()} min={0} max={100} step={5} format={n => `${n}%`} onValueChange={(n: number) => setSeeThrough(n)} />}
       </div>
       <div className={s.views}><SegmentedControl label="View" value={view} onValueChange={(v) => setView(v as typeof view)} options={[{ value: "browse", label: "Browse" }, { value: "customize", label: "Customize" }]} />
         <Button size="sm" variant="ghost" onClick={shuffle}><Icon icon={DiceIcon} size={14} />Surprise me</Button></div>
@@ -114,7 +128,7 @@ export function ThemePanel({ onClose }: { onClose(): void }) {
           <input className={s.rename} value={look.name} aria-label="Theme name" maxLength={40} spellCheck={false} onChange={(e) => edit({ name: e.target.value })} />
           {own && <Button iconOnly size="sm" variant="ghost" aria-label="Delete theme" title="Delete theme" onClick={remove}><Icon icon={Delete02Icon} size={16} /></Button>}
         </div>
-        <h3>Sheet in {mode} mode</h3>
+        <h3>{sheet ? "Panels and menus" : "Sheet"} in {mode} mode</h3>
         <div className={s.parts}>{SHEET.map(([part, label]) => swatch(part, label))}</div>
         <h3>Cells named in a formula</h3>
         <div className={s.parts}>{TONES.filter(t => t !== "rose").map((part, i) => swatch(part, `Color ${i + 1}`))}</div>

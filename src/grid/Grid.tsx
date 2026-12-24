@@ -4,7 +4,7 @@ import { ArrowDown01Icon, ArrowRight01Icon, FilterIcon, MagicWand01Icon } from "
 import { Icon } from "@/registry/lib/icons";
 import { cellName, columnName, type Cell, type CellLink, type Convertible, type Edit, type Layout, type WorkbookApi } from "../api";
 import { FigureBox } from "./Figures";
-import { draw, groupsOf, groupX, screenX, screenY, visible, type Box, type Scene } from "./draw";
+import { ARROW, arrowFits, draw, groupsOf, groupX, screenX, screenY, visible, type Box, type Scene } from "./draw";
 import { referenceColor, references } from "../formula";
 import { CommentCard, type Spot } from "../ui/ListPopup";
 import { axes, HEAD_H, HEAD_W, MAX_COL, MAX_ROW, roomy, visibleRow } from "./geometry";
@@ -41,7 +41,7 @@ interface Props {
   onEdit(e: Edit): void;
   onFilter(col: number): void;
   /** Opens the list of the selected cell. */
-  onList(): void;
+  onList(r: number, c: number): void;
   onError(e: unknown): void;
   /** The whole entry that would be taken if the user stopped typing now. */
   ghost: string;
@@ -82,10 +82,10 @@ type Drag =
 /** Formula text with every cell it mentions in the colour of its outline. It sits behind a text field with clear text. */
 export function Colored({ text, className, style }: { text: string; className: string; style?: React.CSSProperties }) {
   if (!text.startsWith("=")) return null;
-  const parts: React.ReactNode[] = [];
+  const parts: React.ReactNode[] = [], bar = className.startsWith("formula");
   let at = 0;
   for (const k of references(text)) {
-    parts.push(text.slice(at, k.start), <span key={k.start} style={{ color: referenceColor(k.color) }}>{text.slice(k.start, k.end)}</span>);
+    parts.push(text.slice(at, k.start), <span key={k.start} style={{ color: referenceColor(k.color, bar) }}>{text.slice(k.start, k.end)}</span>);
     at = k.end;
   }
   return <div aria-hidden className={className} style={style}>{parts}{text.slice(at)}{"\u200b"}</div>;
@@ -340,6 +340,8 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     }
     const link = event.metaKey && !h.onColHead && !h.onRowHead && !h.corner ? linkAt(h) : undefined;
     if (link) { if (editing) props.onCommit(); props.onSelect({ r: h.r, c: h.c, er: h.r, ec: h.c }); props.onLink(link); return; }
+    const onArrow = !event.shiftKey && !props.painting && arrowAt(h, event);
+    if (onArrow) { drag.current = null; input.current!.focus({ preventScroll: true }); props.onList(h.r, h.c); return; }
     if (editing) props.onCommit();
     input.current!.focus({ preventScroll: true });
     const resize = edge(h);
@@ -375,7 +377,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       rest(event.target === canvas.current && !h.onColHead && !h.onRowHead && !h.corner && !editing ? h : null);
       const over = h.onColHead && event.target === canvas.current ? h.c : event.target === canvas.current ? null : headed;
       if (over !== headed) setHeaded(over);
-      setCursor(e ? (e.column ? "col-resize" : "row-resize") : onFillHandle(h) ? "crosshair" : h.onColHead || h.onRowHead ? "default" : event.metaKey && linkAt(h) ? "pointer" : props.painting ? "copy" : "cell");
+      setCursor(e ? (e.column ? "col-resize" : "row-resize") : onFillHandle(h) ? "crosshair" : h.onColHead || h.onRowHead || (!props.painting && arrowAt(h, event)) ? "default" : event.metaKey && linkAt(h) ? "pointer" : props.painting ? "copy" : "cell");
       return;
     }
     if (d.kind === "resize") {
@@ -493,7 +495,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
       return;
     }
     if (props.onKey(event)) return;
-    if (altKey && key === "ArrowDown" && listed) { event.preventDefault(); props.onList(); return; }
+    if (altKey && key === "ArrowDown" && listed) { event.preventDefault(); props.onList(selection.r, selection.c); return; }
     if (key === "F2" && shiftKey) {
       event.preventDefault();
       const [r, c] = mergeAt(selection.r, selection.c) ?? [selection.r, selection.c];
@@ -555,6 +557,15 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     return out;
   }
 
+  /** Whether a press is on the arrow of a cell with a list. */
+  function arrowAt(h: ReturnType<typeof hit>, event: React.PointerEvent) {
+    if (h.onColHead || h.onRowHead || h.corner) return false;
+    const [r0, c0, , c1] = mergeAt(h.r, h.c) ?? [h.r, h.c, h.r, h.c];
+    if (!layout.lists.some(b => r0 >= b[0] && r0 <= b[2] && c0 >= b[1] && c0 <= b[3])) return false;
+    const end = screenX(view, c1) + x.sizeOf(c1), at = (event.clientX - canvas.current!.getBoundingClientRect().left) / zoom;
+    return arrowFits(data.cells.get(`${r0},${c0}`), end - screenX(view, c0)) && at >= end - ARROW && at < end;
+  }
+
   const anchor = mergeAt(selection.r, selection.c) ?? [selection.r, selection.c, selection.r, selection.c];
   const listed = layout.lists.some(b => anchor[0] >= b[0] && anchor[0] <= b[2] && anchor[1] >= b[1] && anchor[1] <= b[3]);
   function listButton() {
@@ -564,10 +575,11 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(props, ref) {
     const fx = anchor[3] > shown.frozenCols ? HEAD_W + x.start(shown.frozenCols + 1) : HEAD_W;
     const fy = anchor[0] > shown.frozenRows ? HEAD_H + y.start(shown.frozenRows + 1) : HEAD_H;
     if (!high || top < fy - 1 || top > size.h || end < fx || end - 20 > size.w) return null;
-    // Beside the cell so it hides nothing; inside when the window ends there.
+    // Over the arrow drawn in the cell; beside a cell without room for one.
+    const inside = arrowFits(data.cells.get(`${anchor[0]},${anchor[1]}`), end - screenX(view, anchor[1]));
     return (
-      <button type="button" data-list className="filter-button" style={{ left: end + 18 < size.w ? end + 1 : end - 19, top: top + Math.max(0, Math.min(4, (high - 22) / 2)) }} aria-label="Choose from the list" title="Choose from the list (⌥↓)"
-        onPointerDown={e => { e.preventDefault(); e.stopPropagation(); }} onDoubleClick={e => e.stopPropagation()} onClick={props.onList}>
+      <button type="button" data-list className="filter-button" style={{ left: !inside && end + 18 < size.w ? end + 1 : end - 20, top: top + Math.max(0, Math.min(4, (high - 22) / 2)) }} aria-label="Choose from the list" title="Choose from the list (⌥↓)"
+        onPointerDown={e => { e.preventDefault(); e.stopPropagation(); }} onDoubleClick={e => e.stopPropagation()} onClick={() => props.onList(anchor[0], anchor[1])}>
         <Icon icon={ArrowDown01Icon} size={14} />
       </button>
     );

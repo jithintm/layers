@@ -3,7 +3,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Add01Icon, Cancel01Icon, SidebarLeftIcon, Table01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/registry/lib/icons";
-import { api, type Info, type QuickFile, type Tab, type TabList } from "./api";
+import { api, type Info, type QuickFile, type Range, type Tab, type TabList } from "./api";
+import { picture } from "./grid/picture";
 import { ConfirmDialog, type Question } from "./ui/Dialogs";
 import { QuickOpen } from "./ui/QuickOpen";
 import { SettingsDialog } from "./ui/Settings";
@@ -146,6 +147,10 @@ export default function App() {
         if (tab === state.current.active) await book()?.refresh(note);
         await refresh();
       })().catch(fail)),
+      win.listen<{ id: number; tab: number; range: Range; all: boolean }>("picture", e => {
+        const { id, tab, range, all } = e.payload;
+        picture(tab, range, all).then(done => api.pictureDone(id, done), x => api.pictureDone(id, { error: String(x) })).catch(() => {});
+      }),
       win.listen<number>("saved", e => void (async () => {
         if (e.payload === state.current.active) await book()?.refresh();
         await refresh();

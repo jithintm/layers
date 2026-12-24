@@ -10,7 +10,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::doc::{Doc, Edit, Range, Res};
-use crate::extras::Choice;
 use crate::versions::Versions;
 use crate::files::{self, Loaded};
 use crate::onedrive::{Client, Endpoints, Item, Keychain, Target};
@@ -1108,8 +1107,13 @@ pub fn layout(tab: u32, app: State<App>, sheet: u32) -> Res<Value> {
 }
 
 #[tauri::command]
-pub fn choices(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<Vec<Choice>> {
-    with(&app, tab, |s| s.doc.choices(sheet, r, c))
+pub fn choices(tab: u32, app: State<App>, sheet: u32, r: i32, c: i32) -> Res<Value> {
+    with(&app, tab, |s| s.doc.choice_list(sheet, r, c))
+}
+
+#[tauri::command]
+pub fn list_preview(tab: u32, app: State<App>, sheet: u32, text: String) -> Res<Vec<String>> {
+    with(&app, tab, |s| s.doc.list_preview(sheet, &text))
 }
 
 /// Read here because a web page asking for the clipboard makes macOS show a prompt.
